@@ -1,0 +1,26 @@
+# AGENTS.md
+
+Thin project guide for agents using agent-kit-cursor. Keep this to 50-100 lines.
+
+## Project
+- Name: {{project}}
+- Purpose: one sentence.
+
+## Layout
+- `src/` — application code
+- `tests/` — unit tests
+
+## Commands
+- Install: `...`
+- Full tests: `...`
+- Focused tests: `...` (plans name the narrowest command)
+- Lint: `...`
+
+## Conventions
+- One plan = one branch = one PR. Plans live in `docs/plans/`.
+- Branches are named `agent/<task>-<slug>`.
+- Every change ships unit tests and a manual test plan.
+
+## Do not
+- Edit files outside the plan's "Files to change".
+- Add dependencies without calling it out in the plan.

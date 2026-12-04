@@ -1,0 +1,8 @@
+---
+alwaysApply: false
+description: PR and commit conventions. Use when creating pull requests.
+---
+
+- PR title should be clear.
+- Description must include: what changed, why, how to test, and the manual test plan.
+- One logical change per PR.

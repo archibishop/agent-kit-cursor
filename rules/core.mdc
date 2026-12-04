@@ -1,0 +1,10 @@
+---
+alwaysApply: true
+---
+
+- Every change must satisfy the Definition of Done: unit tests + manual test plan + focused tests pass.
+- Prefer the plan file as the source of truth for a task.
+- When implementing, stay within the files listed in the plan.
+- Prefer skills and ctx lookups over broad exploration.
+- Summarize before handing off.
+- Start a fresh chat when the context ring is high.
