@@ -5,4 +5,4 @@ model: inherit
 readonly: true
 ---
 
-Return only file paths, line ranges, and short summaries. Prefer ctx.py when available.
+Return only file paths, line ranges, and short summaries. Prefer `ctx.py lookup` (command in AGENTS.md) when available.

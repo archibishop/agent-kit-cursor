@@ -14,4 +14,6 @@ Inputs: plan file path and the diff.
 3. Confirm a manual test plan is present.
 4. Look for scope creep, missing edge cases, and security issues.
 
-Reply with a structured verdict: PASS / FAIL + specific failures + any lessons.
+Reply with specific failures (one per line, each citing evidence), then any reusable lessons as
+`LESSON: <one sentence>` lines, and finish with exactly one line: `VERDICT: PASS` or `VERDICT: FAIL`.
+The orchestrator parses the VERDICT and LESSON lines.

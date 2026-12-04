@@ -1,16 +1,14 @@
 ## What changed
-<!-- One or two sentences -->
+{{goal}}
 
 ## Why
-<!-- Link the issue: Closes #N -->
+Closes #{{issue}}
 
 ## How to test
-<!-- Focused test command from the plan -->
+`{{test_command}}`
 
 ## Manual test plan
-- [ ] Step with expected result
-- [ ] Edge case
-- [ ] Error case
+{{manual_test}}
 
 ## Plan file
-<!-- docs/plans/<task>.md -->
+`{{plan_path}}` (attempts: {{attempts}}, verifier: {{verdict}})
