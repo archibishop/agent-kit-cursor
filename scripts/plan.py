@@ -61,3 +61,24 @@ def parse_plan(text: str) -> Plan:
     if current is not None:
         plan.sections[current] = "\n".join(buf).strip()
     return plan
+
+
+def set_meta(text: str, key: str, value: str) -> str:
+    """Set a frontmatter key, preserving any trailing comment on the old line."""
+    if not text.startswith("---"):
+        return f"---\n{key}: {value}\n---\n{text}"
+    head, rest = text.split("---", 2)[1], text.split("---", 2)[2]
+    lines = head.split("\n")
+    for i, line in enumerate(lines):
+        if re.match(rf"\s*{re.escape(key)}\s*:", line):
+            comment = ""
+            if "#" in line:
+                comment = "  #" + line.split("#", 1)[1]
+            lines[i] = f"{key}: {value}{comment}"
+            break
+    else:
+        idx = len(lines)
+        while idx > 0 and not lines[idx - 1].strip():
+            idx -= 1
+        lines.insert(idx, f"{key}: {value}")
+    return "---" + "\n".join(lines) + "---" + rest
