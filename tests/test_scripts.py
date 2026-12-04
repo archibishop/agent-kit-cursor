@@ -175,8 +175,10 @@ class Worktree(unittest.TestCase):
 class Install(unittest.TestCase):
     def test_installs_and_does_not_clobber(self):
         with tempfile.TemporaryDirectory() as tmp:
-            install.install(tmp, project="demo")
+            install.install(tmp, project="demo", with_workflows=True)
             for rel in (
+                "agent-kit.json",
+                ".github/workflows/agent-kit-daily.yml",
                 ".cursor/agents/planner.md",
                 ".cursor/skills/implement-task/SKILL.md",
                 ".cursor/rules/core.mdc",
@@ -185,9 +187,15 @@ class Install(unittest.TestCase):
             ):
                 self.assertTrue(os.path.exists(os.path.join(tmp, rel)), rel)
             with open(os.path.join(tmp, "AGENTS.md")) as fh:
-                self.assertIn("demo", fh.read())
+                agents_md = fh.read()
+            self.assertIn("demo", agents_md)
+            self.assertIn(os.path.join(ROOT, "scripts", "ctx.py"), agents_md)
+            with open(os.path.join(tmp, ".gitignore")) as fh:
+                self.assertIn(".agent-kit/", fh.read())
             write(tmp, "AGENTS.md", "custom")
             report = install.install(tmp)
+            with open(os.path.join(tmp, ".gitignore")) as fh:
+                self.assertEqual(fh.read().count(".agent-kit/"), 1)
             self.assertIn(("skipped", os.path.join(tmp, "AGENTS.md")), report)
             with open(os.path.join(tmp, "AGENTS.md")) as fh:
                 self.assertEqual(fh.read(), "custom")

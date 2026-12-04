@@ -16,6 +16,13 @@ Thin project guide for agents using agent-kit-cursor. Keep this to 50-100 lines.
 - Focused tests: `...` (plans name the narrowest command)
 - Lint: `...`
 
+## Agent kit
+- Kit: `{{kit}}`
+- Context lookup: `python3 {{kit}}/scripts/ctx.py lookup <terms>` and `... lessons for <paths>`
+- Pre-checks: `python3 {{kit}}/scripts/precheck.py docs/plans/<task>.md`
+- Worktree: `python3 {{kit}}/scripts/worktree.py create agent/<task>-<slug>`
+- Orchestrator: `python3 {{kit}}/orchestrator/run.py all` (config in `agent-kit.json`)
+
 ## Conventions
 - One plan = one branch = one PR. Plans live in `docs/plans/`.
 - Branches are named `agent/<task>-<slug>`.

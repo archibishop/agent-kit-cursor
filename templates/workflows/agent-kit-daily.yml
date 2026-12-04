@@ -1,0 +1,93 @@
+# Installed by agent-kit-cursor (scripts/install.py --with-workflows).
+#
+# One-time setup in the project repository:
+#   secrets.CURSOR_API_KEY   Cursor API key (user or service account) for Cloud Agents
+#   vars.AGENT_KIT_REPO      owner/name of the agent-kit-cursor repository
+#   vars.AGENT_KIT_REF       optional branch or tag of the kit (default: main)
+#   secrets.AGENT_KIT_TOKEN  optional token if the kit repository is private
+#   Settings > Actions > General > Workflow permissions: read and write, and
+#   allow Actions to create pull requests.
+#
+# Every role runs as a Cloud Agent, so the runner needs no agent CLI. Issues
+# labelled `agent-ready` are planned, coded, checked, verified, and opened as
+# PRs; the issue then swaps to `agent-pr-open`, which keeps reruns idempotent.
+# PRs opened with GITHUB_TOKEN do not trigger other workflows; use a PAT in
+# secrets.AGENT_PR_TOKEN if your PR checks must run on agent PRs.
+name: agent-kit daily
+on:
+  schedule:
+    - cron: "0 5 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Plan only, change nothing"
+        type: boolean
+        default: false
+
+concurrency:
+  group: agent-kit-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+      GH_TOKEN: ${{ secrets.AGENT_PR_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.AGENT_PR_TOKEN || github.token }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.AGENT_KIT_REPO }}
+          ref: ${{ vars.AGENT_KIT_REF || 'main' }}
+          token: ${{ secrets.AGENT_KIT_TOKEN || github.token }}
+          path: .agent-kit-src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Configure git
+        run: |
+          git config user.name "agent-kit[bot]"
+          git config user.email "agent-kit[bot]@users.noreply.github.com"
+      - name: Index the context store
+        run: python3 .agent-kit-src/scripts/ctx.py --root . index
+      - name: Run the orchestrator
+        run: |
+          flags="--cloud"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then flags="$flags --dry-run"; fi
+          python3 .agent-kit-src/orchestrator/run.py --project . $flags all
+      - name: Daily brief
+        if: ${{ !inputs.dry_run }}
+        run: |
+          python3 .agent-kit-src/orchestrator/brief.py --project . --stdout | tee brief.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Open a PR for new lessons
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ -n "$(git status --porcelain docs/lessons.jsonl)" ]; then
+            branch="agent/lessons-$(date -u +%Y%m%d)"
+            git checkout -b "$branch"
+            git add docs/lessons.jsonl
+            git commit -m "Add lessons learned by the verifier"
+            git push -u origin "$branch"
+            gh pr create --head "$branch" --base "${{ github.event.repository.default_branch }}" \
+              --title "Lessons learned $(date -u +%Y-%m-%d)" \
+              --body "Lessons recorded by the verifier during the daily agent-kit run. Review before merging; the planner reads these."
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-kit-run
+          path: |
+            brief.md
+            .agent-kit/state.json
+            .agent-kit/events.jsonl
+          if-no-files-found: ignore

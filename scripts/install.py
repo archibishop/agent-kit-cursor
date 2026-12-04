@@ -2,12 +2,15 @@
 """Install the kit into a target project.
 
 Copies agents, skills, and rules into the project's .cursor/ directory, adds a
-thin AGENTS.md (if missing) and docs/plans/. Existing files are left alone
-unless --force is given.
+thin AGENTS.md (if missing), docs/plans/, an agent-kit.json pointing at this kit,
+and a .gitignore entry for .agent-kit/. With --with-workflows it also installs
+the scheduled GitHub Actions workflow. Existing files are left alone unless
+--force is given.
 
-Usage: install.py TARGET_DIR [--project NAME] [--force]
+Usage: install.py TARGET_DIR [--project NAME] [--force] [--with-workflows]
 """
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -28,7 +31,7 @@ def copy_tree(src, dst, force, report):
             report.append(("wrote", target))
 
 
-def install(target, project=None, force=False):
+def install(target, project=None, force=False, with_workflows=False):
     report = []
     project = project or os.path.basename(os.path.abspath(target))
     cursor = os.path.join(target, ".cursor")
@@ -41,10 +44,30 @@ def install(target, project=None, force=False):
         report.append(("skipped", agents_md))
     else:
         with open(os.path.join(KIT, "templates", "AGENTS.md.template")) as fh:
-            content = fh.read().replace("{{project}}", project)
+            content = fh.read().replace("{{project}}", project).replace("{{kit}}", KIT)
         with open(agents_md, "w") as fh:
             fh.write(content)
         report.append(("wrote", agents_md))
+
+    config = os.path.join(target, "agent-kit.json")
+    if os.path.exists(config) and not force:
+        report.append(("skipped", config))
+    else:
+        with open(config, "w") as fh:
+            json.dump({"kit_path": KIT, "base_branch": "main"}, fh, indent=2)
+            fh.write("\n")
+        report.append(("wrote", config))
+
+    gitignore = os.path.join(target, ".gitignore")
+    existing = open(gitignore).read() if os.path.exists(gitignore) else ""
+    if ".agent-kit/" not in existing.splitlines():
+        with open(gitignore, "a") as fh:
+            fh.write(("\n" if existing and not existing.endswith("\n") else "") + ".agent-kit/\n*-worktrees/\n")
+        report.append(("wrote", gitignore))
+
+    if with_workflows:
+        copy_tree(os.path.join(KIT, "templates", "workflows"),
+                  os.path.join(target, ".github", "workflows"), force, report)
 
     plans = os.path.join(target, "docs", "plans")
     os.makedirs(plans, exist_ok=True)
@@ -60,11 +83,12 @@ def main(argv=None):
     ap.add_argument("target")
     ap.add_argument("--project")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--with-workflows", action="store_true")
     args = ap.parse_args(argv)
     if not os.path.isdir(args.target):
         print(f"error: {args.target} is not a directory", file=sys.stderr)
         return 1
-    for status, path in install(args.target, args.project, args.force):
+    for status, path in install(args.target, args.project, args.force, args.with_workflows):
         print(f"{status:8} {path}")
     return 0
 

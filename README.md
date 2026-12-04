@@ -4,10 +4,13 @@ A versioned kit of Cursor agents, skills, rules, and scripts that turns labelled
 GitHub issues into reviewed, tested pull requests at low token cost, with
 quality tracked next to volume.
 
-This repo implements **Phase 1** of the implementation guide: plan file
-template, core agents and skills, rules, pre-check and worktree scripts, and an
-installer. The context store (`ctx.py`), full orchestrator, and cloud/scheduled
-runs (Phases 2 and 3) are not built yet.
+All three phases of the implementation guide are built:
+
+- **Phase 1**: plan file template, core agents and skills, rules, `precheck.py`, `worktree.py`, installer.
+- **Phase 2**: context store (`ctx.py`), the orchestrator (`orchestrator/run.py`), the daily brief with
+  quality and cost tracking (`orchestrator/brief.py`).
+- **Phase 3**: Cloud Agents integration (`orchestrator/cloud.py`), a scheduled GitHub Actions workflow,
+  and lesson accumulation (verifier lessons feed the next plans).
 
 ## Principles
 
@@ -26,25 +29,116 @@ agents/       Cursor subagents: planner, architect, verifier, explorer
 skills/       implement-task, qa-review, create-pr, testing-standards,
               architecture-review, task-breakdown, daily-brief
 rules/        core.mdc (always on), pr-workflow.mdc
-scripts/      precheck.py, worktree.py, install.py (+ plan.py parser)
-templates/    plan.md, pr-body.md, AGENTS.md.template
+scripts/      precheck.py, worktree.py, ctx.py, install.py (+ plan.py parser)
+orchestrator/ run.py (pipeline), brief.py, agents.py, cloud.py, forge.py, state.py, config.py
+context/      SQL migrations for the context store (SQLite, see context/README.md)
+templates/    plan.md, pr-body.md, AGENTS.md.template, workflows/agent-kit-daily.yml
 docs/         architecture notes
-tests/        unit tests for the scripts
+tests/        unit and end-to-end tests
 ```
 
 ## Use it in a project
 
 ```bash
-python3 scripts/install.py /path/to/your/project --project your-project
+python3 scripts/install.py /path/to/your/project --project your-project [--with-workflows]
 ```
 
 This copies agents, skills, and rules into the project's `.cursor/`, adds a
-thin `AGENTS.md` (edit the commands in it), and creates `docs/plans/`. Existing
+thin `AGENTS.md` (edit the commands in it), an `agent-kit.json` that points at
+this kit, a `.gitignore` entry for `.agent-kit/`, and `docs/plans/`. Existing
 files are skipped unless you pass `--force`. Then open the project in Cursor
 and confirm the agents and skills appear, and smoke-test by asking the
 `planner` agent to plan a small issue.
 
-## Daily loop
+## Context store
+
+`scripts/ctx.py` replaces broad exploration with lookups. It indexes the project
+(Python via `ast`, other languages via light patterns) into
+`.agent-kit/ctx.db`, and keeps lessons in the committed `docs/lessons.jsonl`.
+
+```bash
+python3 scripts/ctx.py --root . index                     # incremental
+python3 scripts/ctx.py --root . lookup tax rounding       # plan-ready entries
+python3 scripts/ctx.py --root . map src/billing.py
+python3 scripts/ctx.py --root . lessons add --paths 'tests/*' --text 'needs stripe_mock'
+python3 scripts/ctx.py --root . lessons for src/billing.py
+```
+
+## Orchestrator
+
+`orchestrator/run.py` is a plain script. It calls a model only for the planner,
+architect, coder, and verifier; intake, conflict checks, worktrees, pre-checks,
+commits, pushes, PRs, and labels are code. State is in `.agent-kit/state.json`
+so any step can be rerun, and `.agent-kit/events.jsonl` records time and tokens.
+
+```bash
+python3 /path/to/kit/orchestrator/run.py all              # whole loop
+python3 /path/to/kit/orchestrator/run.py --dry-run all    # show what would happen
+python3 /path/to/kit/orchestrator/run.py status
+python3 /path/to/kit/orchestrator/run.py plan | architect | code | check | qa | pr
+```
+
+The loop:
+
+1. **Intake**: issues labelled `agent-ready` (via `gh`) that do not yet have `agent-pr-open`.
+2. **Plan**: the planner gets the issue, candidate files and lessons from the context store, and the
+   plan template, and writes `docs/plans/<issue>-<n>.md`. Plans missing a test command, acceptance
+   criteria, files, or a manual test are rejected.
+3. **Architect**: only for plans marked `architect: required`; the note is appended to the plan.
+4. **Conflict check**: a wave takes up to `wave_size` tasks whose "Files to change" do not overlap.
+5. **Code**: one worktree per task, in parallel. A failed pre-check or verifier verdict sends the
+   findings back to the coder (up to `max_attempts`).
+6. **Pre-checks** (`precheck.py`), then **QA**: the verifier sees only the plan and the diff.
+   `LESSON:` lines it emits are saved to `docs/lessons.jsonl`.
+7. **PR**: commit, push, open the PR from `templates/pr-body.md` (manual test plan included),
+   swap the issue label, remove the worktree. `max_prs_per_day` caps volume.
+
+Requirements: `git`, an authenticated `gh`, and an agent CLI for local roles. The CLI is auto-detected
+(`grok`, then `cursor-agent`/`agent`); override with `agent.command` in `agent-kit.json`, for example
+`{"agent": {"command": ["my-agent", "-p", "{prompt}"]}}`.
+
+### `agent-kit.json`
+
+Everything is optional; defaults are in `orchestrator/config.py`.
+
+```json
+{
+  "base_branch": "main",
+  "wave_size": 4,
+  "max_attempts": 2,
+  "max_prs_per_day": 12,
+  "modes": { "planner": "local", "architect": "local", "coder": "local", "verifier": "local" },
+  "agent": { "models": { "coder": "composer-2", "verifier": null } },
+  "cloud": { "models": { "coder": "composer-2" } }
+}
+```
+
+Use right-sized models per role through `agent.models` (local) and `cloud.models` (cloud).
+
+## Cloud Agents and scheduled runs
+
+Set any role's mode to `cloud` (or pass `--cloud` for all roles, `--coder-mode cloud` for just the
+coder). Cloud roles use the Cursor Cloud Agents API v1 (`orchestrator/cloud.py`): `CURSOR_API_KEY` is
+read from the environment, the repository comes from `origin`, and token usage per run is read from
+the usage endpoint so the brief reports real cost. Cloud coders push their own branch; the
+orchestrator fetches it into a worktree, pre-checks it, verifies it, and opens the PR. Reworks reuse
+the same agent as a follow-up run. Planner and verifier prompts carry everything they need inline
+(plan, diff, candidate files), so they work without a local checkout. The cloud planner can return
+plans as `<<<PLAN path ... >>>PLAN` blocks, which the orchestrator writes.
+
+`python3 scripts/install.py <project> --with-workflows` installs
+`.github/workflows/agent-kit-daily.yml`: weekday cron plus manual dispatch, all roles in the cloud, a
+brief in the job summary, and a PR for new lessons. Its header lists the secrets and variables to set.
+Locally you can schedule `run.py all` and `brief.py` with cron instead.
+
+## Daily brief and quality tracking
+
+`python3 orchestrator/brief.py --project .` writes `docs/briefs/<date>.md` (or `--stdout`): what
+shipped, first-pass rate, reverts, post-merge bugs (issues labelled `bug` that mention an agent PR),
+median open-to-merge time as a review-time proxy, median diff size, tokens per PR, what is next, and
+lessons plus recurring failure reasons. Volume is never reported without those quality numbers.
+
+## Manual daily loop (without the orchestrator)
 
 1. Label issues `agent-ready`.
 2. Ask `planner` for plan files in `docs/plans/` (copy `templates/plan.md`).
@@ -75,7 +169,7 @@ PR description includes the manual test plan.
 
 ## Development
 
-Python 3.9+, standard library only.
+Python 3.9+ (tested on 3.12), standard library only. Tests need `git`.
 
 ```bash
 python3 -m unittest discover -s tests -v
