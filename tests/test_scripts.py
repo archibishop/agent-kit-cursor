@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+import git_author  # noqa: E402
 import install  # noqa: E402
 import plan as planlib  # noqa: E402
 import precheck  # noqa: E402
@@ -190,6 +192,14 @@ class Install(unittest.TestCase):
                 agents_md = fh.read()
             self.assertIn("demo", agents_md)
             self.assertIn(os.path.join(ROOT, "scripts", "ctx.py"), agents_md)
+            self.assertIn("git_author.py apply", agents_md)
+            with open(os.path.join(tmp, "agent-kit.json")) as fh:
+                cfg = json.loads(fh.read())
+            self.assertEqual(cfg["git_author"]["name"], git_author.PLACEHOLDER_NAME)
+            self.assertEqual(cfg["git_author"]["email"], git_author.PLACEHOLDER_EMAIL)
+            self.assertIs(cfg["git_author"]["co_authored_by"], False)
+            self.assertNotIn(git_author.FALLBACK_EMAIL, json.dumps(cfg))
+            self.assertTrue(os.path.exists(os.path.join(tmp, ".cursor", "rules", "commit-as-user.mdc")))
             with open(os.path.join(tmp, ".gitignore")) as fh:
                 self.assertIn(".agent-kit/", fh.read())
             write(tmp, "AGENTS.md", "custom")
@@ -215,6 +225,148 @@ class KitContent(unittest.TestCase):
                 text = fh.read()
             self.assertTrue(text.startswith("---\nname: "), path)
             self.assertIn("\ndescription: ", text, path)
+
+    def test_commit_as_user_is_wired_through_the_kit(self):
+        with open(os.path.join(ROOT, "rules", "commit-as-user.mdc")) as fh:
+            rule = fh.read()
+        self.assertIn("alwaysApply: true", rule)
+        self.assertIn(git_author.FALLBACK_EMAIL, rule)
+        self.assertIn("cursoragent@cursor.com", rule)
+        self.assertIn("git commit --amend --reset-author --no-edit", rule)
+        self.assertIn("Co-authored-by", rule)
+        self.assertIn("git log -1 --format='%an <%ae> / %cn <%ce>'", rule)
+        for rel in ("skills/implement-task/SKILL.md", "skills/create-pr/SKILL.md", "rules/pr-workflow.mdc"):
+            with open(os.path.join(ROOT, rel)) as fh:
+                self.assertIn("commit-as-user", fh.read(), rel)
+        with open(os.path.join(ROOT, "templates", "workflows", "agent-kit-daily.yml")) as fh:
+            workflow = fh.read()
+        self.assertIn("git_author.py apply", workflow)
+        self.assertNotIn("agent-kit[bot]", workflow)
+        with open(os.path.join(ROOT, "README.md")) as fh:
+            readme = fh.read()
+        self.assertIn(git_author.FALLBACK_EMAIL, readme)
+        self.assertIn(git_author.PLACEHOLDER_EMAIL, readme)
+
+
+class GitAuthor(unittest.TestCase):
+    def test_placeholders_fall_back_and_real_values_win(self):
+        self.assertEqual(git_author.resolve({})["name"], git_author.FALLBACK_NAME)
+        self.assertEqual(git_author.resolve({})["email"], git_author.FALLBACK_EMAIL)
+        self.assertFalse(git_author.resolve({})["co_authored_by"])
+        placeholder = {"git_author": {
+            "name": git_author.PLACEHOLDER_NAME,
+            "email": git_author.PLACEHOLDER_EMAIL,
+            "co_authored_by": False,
+        }}
+        self.assertEqual(git_author.resolve(placeholder)["email"], git_author.FALLBACK_EMAIL)
+        partial = {"git_author": {"name": "Ada Lovelace", "email": git_author.PLACEHOLDER_EMAIL}}
+        self.assertEqual(git_author.resolve(partial)["name"], git_author.FALLBACK_NAME)
+        cfg = {"git_author": {"name": "Ada Lovelace", "email": "ada@example.com", "co_authored_by": "true"}}
+        author = git_author.resolve(cfg)
+        self.assertEqual((author["name"], author["email"], author["co_authored_by"]),
+                         ("Ada Lovelace", "ada@example.com", True))
+        self.assertIn("allowed", git_author.coauthor_instruction(cfg))
+        self.assertIn("Do not add", git_author.coauthor_instruction({}))
+
+    def test_strip_cursor_trailer_keeps_other_authors(self):
+        message = (
+            "Fix add\n\n"
+            "Co-authored-by: Wagubi Brian <archibishop@users.noreply.github.com>\n"
+            "Co-authored-by: Cursor <cursoragent@cursor.com>\n"
+            "Co-authored-by: Cursor Agent <cursoragent@cursor.com>\n"
+        )
+        stripped = git_author.strip_cursor_trailer(message)
+        self.assertIn("Wagubi Brian <archibishop@users.noreply.github.com>", stripped)
+        self.assertNotIn("cursoragent@cursor.com", stripped)
+        self.assertIn("Fix add", stripped)
+        self.assertEqual(git_author.strip_cursor_trailer("Fix add\n"), "Fix add\n")
+
+    def test_env_exports_quote_the_name(self):
+        cfg = {"git_author": {"name": "Ada Lovelace", "email": "ada@example.com"}}
+        shell = git_author.shell_exports(cfg)
+        self.assertIn("export GIT_AUTHOR_NAME='Ada Lovelace'\n", shell)
+        self.assertIn("export GIT_COMMITTER_EMAIL=ada@example.com\n", shell)
+        github = git_author.github_env(cfg)
+        self.assertIn("GIT_AUTHOR_NAME=Ada Lovelace\n", github)
+
+    def test_fix_head_resets_author_and_cursor_trailer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            init_repo(tmp)
+            env = os.environ.copy()
+            env.update({
+                "GIT_AUTHOR_NAME": "Cursor Agent",
+                "GIT_AUTHOR_EMAIL": "cursoragent@cursor.com",
+                "GIT_COMMITTER_NAME": "Cursor Agent",
+                "GIT_COMMITTER_EMAIL": "cursoragent@cursor.com",
+            })
+            write(tmp, "note.txt", "x\n")
+            sh(tmp, "git", "add", "note.txt")
+            subprocess.run(
+                ["git", "commit", "-m", "note\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"],
+                cwd=tmp, check=True, env=env, capture_output=True, text=True,
+            )
+            cfg = {"git_author": {"name": "Ada Lovelace", "email": "ada@example.com"}}
+            self.assertTrue(git_author.fix_head(tmp, cfg))
+            self.assertEqual(git_author.identity_line(tmp), "Ada Lovelace <ada@example.com> / Ada Lovelace <ada@example.com>")
+            body = subprocess.run(
+                ["git", "log", "-1", "--format=%B"], cwd=tmp, check=True, capture_output=True, text=True,
+            ).stdout
+            self.assertNotIn("cursoragent@cursor.com", body)
+            self.assertIn("note", body)
+            self.assertFalse(git_author.fix_head(tmp, cfg))
+            self.assertEqual(git_author.main(["check", "--project", tmp]), 1)
+            write(tmp, "agent-kit.json", json.dumps({
+                "git_author": {"name": "Ada Lovelace", "email": "ada@example.com"},
+            }))
+            self.assertEqual(git_author.main(["check", "--project", tmp]), 0)
+
+    def test_fix_head_keeps_cursor_trailer_when_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            init_repo(tmp)
+            env = os.environ.copy()
+            env.update({
+                "GIT_AUTHOR_NAME": "Cursor Agent",
+                "GIT_AUTHOR_EMAIL": "cursoragent@cursor.com",
+                "GIT_COMMITTER_NAME": "Cursor Agent",
+                "GIT_COMMITTER_EMAIL": "cursoragent@cursor.com",
+            })
+            write(tmp, "note.txt", "x\n")
+            sh(tmp, "git", "add", "note.txt")
+            subprocess.run(
+                ["git", "commit", "-m", "note\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"],
+                cwd=tmp, check=True, env=env, capture_output=True, text=True,
+            )
+            cfg = {"git_author": {
+                "name": "Ada Lovelace", "email": "ada@example.com", "co_authored_by": True,
+            }}
+            self.assertTrue(git_author.fix_head(tmp, cfg))
+            body = subprocess.run(
+                ["git", "log", "-1", "--format=%B"], cwd=tmp, check=True, capture_output=True, text=True,
+            ).stdout
+            self.assertIn("Co-authored-by: Cursor <cursoragent@cursor.com>", body)
+            self.assertTrue(git_author.tip_ok(tmp, cfg))
+
+    def test_worktree_create_applies_author(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "proj")
+            os.makedirs(repo)
+            init_repo(repo)
+            path = worktree.create("agent/1-1-demo", cwd=repo)
+            self.assertEqual(
+                subprocess.run(["git", "config", "--get", "user.email"], cwd=repo, check=True,
+                               capture_output=True, text=True).stdout.strip(),
+                git_author.FALLBACK_EMAIL,
+            )
+            worktree.remove(path, cwd=repo)
+            write(repo, "agent-kit.json", json.dumps({
+                "git_author": {"name": "Ada Lovelace", "email": "ada@example.com"},
+            }))
+            worktree.create("agent/1-2-demo", cwd=repo)
+            self.assertEqual(
+                subprocess.run(["git", "config", "--get", "user.name"], cwd=repo, check=True,
+                               capture_output=True, text=True).stdout.strip(),
+                "Ada Lovelace",
+            )
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
+import git_author
 from cloud import CloudClient, CloudError
 
 CLI_PRESETS = {
@@ -94,7 +95,8 @@ class Runner:
         try:
             argv = build_argv(cfg, prompt, cfg["models"].get(role))
             result = self.proc(
-                argv, cwd=cwd, capture_output=True, text=True, timeout=cfg["timeout_s"]
+                argv, cwd=cwd, capture_output=True, text=True, timeout=cfg["timeout_s"],
+                env=git_author.commit_env(self.cfg, base=self.env),
             )
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             return AgentResult(False, "", self.clock() - start, error=str(exc))

@@ -1,4 +1,8 @@
-"""Orchestrator configuration: defaults merged with <project>/agent-kit.json."""
+"""Orchestrator configuration: defaults merged with <project>/agent-kit.json.
+
+git_author name and email default to empty. scripts/git_author.py treats empty
+or placeholder values as unconfigured and uses its fallback identity.
+"""
 import copy
 import json
 import os
@@ -37,6 +41,7 @@ DEFAULTS = {
         "timeout_s": 3600,
         "models": {"planner": None, "architect": None, "coder": None, "verifier": None},
     },
+    "git_author": {"name": "", "email": "", "co_authored_by": False},
 }
 
 
