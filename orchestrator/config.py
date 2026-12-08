@@ -1,4 +1,7 @@
-"""Orchestrator configuration: defaults merged with <project>/agent-kit.json.
+"""Orchestrator configuration.
+
+Precedence, lowest to highest: built-in defaults, ``<project>/agent-kit.json``
+when that file exists, the ``--config`` file, then CLI overrides.
 
 git_author name and email default to empty. scripts/git_author.py treats empty
 or placeholder values as unconfigured and uses its fallback identity.
@@ -9,6 +12,7 @@ import os
 
 DEFAULTS = {
     "base_branch": "main",
+    "local_mode": False,
     "stack": None,
     "package_manager": None,
     "commands": {
@@ -66,13 +70,24 @@ def merge(base, override):
     return out
 
 
-def load(project):
-    path = os.path.join(project, "agent-kit.json")
-    overrides = {}
-    if os.path.exists(path):
-        with open(path) as fh:
-            overrides = json.load(fh)
-    cfg = merge(DEFAULTS, overrides)
+def _read_json(path):
+    with open(path) as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return data
+
+
+def load(project, config_path=None, overrides=None):
+    """Merge defaults, the target repo's agent-kit.json, ``config_path``, then ``overrides``."""
+    cfg = copy.deepcopy(DEFAULTS)
+    target = os.path.join(project, "agent-kit.json")
+    if os.path.isfile(target):
+        cfg = merge(cfg, _read_json(target))
+    if config_path:
+        cfg = merge(cfg, _read_json(config_path))
+    if overrides:
+        cfg = merge(cfg, overrides)
     for role, mode in cfg["modes"].items():
         if mode not in ("local", "cloud"):
             raise ValueError(f"modes.{role} must be 'local' or 'cloud', got {mode!r}")

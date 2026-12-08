@@ -5,8 +5,13 @@ A plain script, not an agent: models are called only at the judgment steps
 (planner, architect, coder, verifier). Everything else is code. State lives in
 <project>/.agent-kit/state.json so every step is resumable.
 
+Local mode (`--local` or `local_mode: true`) keeps that state, plus plans,
+briefs, the context store, and worktrees under $AGENT_KIT_HOME/<repo-slug>/
+(default ~/.agent-kit). The target repo gets no committed kit files.
+
 Usage:
-  run.py [--project DIR] [--dry-run] [--cloud] [--coder-mode local|cloud] COMMAND
+  run.py [--project DIR] [--config FILE] [--base-branch NAME] [--local]
+         [--dry-run] [--cloud] [--coder-mode local|cloud] COMMAND
 Commands: intake, plan, architect, code, check, qa, pr, all, status
 """
 import argparse
@@ -26,10 +31,12 @@ sys.path.insert(0, os.path.join(KIT, "scripts"))
 import config as config_mod  # noqa: E402
 import ctx  # noqa: E402
 import git_author  # noqa: E402
+import localmode  # noqa: E402
 import stack as stacklib  # noqa: E402
 import worktree  # noqa: E402
 from agents import Runner  # noqa: E402
 from forge import GitHub  # noqa: E402
+from guidance import inline_guidance  # noqa: E402
 from plan import parse_plan, set_meta  # noqa: E402
 from precheck import check_plan  # noqa: E402
 from state import Events, State, iso, utcnow  # noqa: E402
@@ -208,6 +215,11 @@ class Pipeline:
         self.clock = clock
         self.log = log or (lambda msg: print(msg, flush=True))
         self.plans_dir = cfg["plans_dir"]
+        self.local = bool(cfg.get("local_mode"))
+        self.paths = localmode.layout(project, cfg)
+        if self.local:
+            localmode.ensure_exclude(project, localmode.exclude_patterns(cfg))
+            self.log(f"local mode: {self.paths['home']}")
 
     def base_ref(self):
         base = self.cfg["base_branch"]
@@ -256,10 +268,10 @@ class Pipeline:
                  if w.lower() not in STOPWORDS][:8]
         if not terms:
             return "(none)", "(none)"
-        rows = ctx.lookup(self.project, terms, limit=10)
+        rows = ctx.lookup(self.project, terms, limit=10, state_dir=self.paths["ctx_state"])
         if not rows:
             return "(none)", "(none)"
-        lessons = ctx.lessons_for(self.project, [r["path"] for r in rows])
+        lessons = ctx.lessons_for(self.project, [r["path"] for r in rows], state_dir=self.paths["ctx_state"])
         return (
             "\n".join(ctx.format_entry(r) for r in rows),
             "\n".join(f"- {l}" for l in lessons) or "(none)",
@@ -271,25 +283,87 @@ class Pipeline:
             if rel.startswith("..") or not rel.startswith(self.plans_dir + os.sep) or not rel.endswith(".md"):
                 self.log(f"ignoring plan block outside {self.plans_dir}: {rel}")
                 continue
-            full = os.path.join(self.project, rel)
+            full = self._plan_file(rel)
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w") as fh:
                 fh.write(content.strip() + "\n")
 
     def _plans_for_issue(self, number):
         found = []
-        pdir = os.path.join(self.project, self.plans_dir)
+        pdir = self.paths["plans"]
         if not os.path.isdir(pdir):
             return found
         for name in sorted(os.listdir(pdir)):
-            if not name.endswith(".md"):
+            full = os.path.join(pdir, name)
+            if not name.endswith(".md") or not os.path.isfile(full):
                 continue
             rel = os.path.join(self.plans_dir, name)
-            with open(os.path.join(self.project, rel)) as fh:
+            with open(full) as fh:
                 plan = parse_plan(fh.read())
             if plan.meta.get("issue") == str(number):
                 found.append((rel, plan))
         return found
+
+    def _plan_file(self, logical):
+        """Absolute path for a plan. In local mode this is outside the repo."""
+        logical = os.path.normpath(logical)
+        if os.path.isabs(logical):
+            return logical
+        if self.local:
+            prefix = self.plans_dir.strip("/\\") + os.sep
+            rest = logical[len(prefix):] if logical.startswith(prefix) else os.path.basename(logical)
+            return os.path.join(self.paths["plans"], rest)
+        return os.path.join(self.project, logical)
+
+    def _harvest_project_plans(self):
+        """Move plan files a planner wrote inside the repo out to the external store."""
+        if not self.local:
+            return
+        src_dir = os.path.join(self.project, self.plans_dir)
+        if not os.path.isdir(src_dir):
+            return
+        for dirpath, _dirnames, files in os.walk(src_dir):
+            rel_dir = os.path.relpath(dirpath, src_dir)
+            for name in files:
+                if not name.endswith(".md"):
+                    continue
+                src = os.path.join(dirpath, name)
+                rel_name = name if rel_dir == "." else os.path.join(rel_dir, name)
+                dest = os.path.join(self.paths["plans"], rel_name)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(src) as fh:
+                    data = fh.read()
+                with open(dest, "w") as fh:
+                    fh.write(data)
+                os.remove(src)
+        self._prune_empty(src_dir)
+
+    def _prune_empty(self, start):
+        project = os.path.abspath(self.project)
+        current = os.path.abspath(start)
+        while current.startswith(project + os.sep):
+            try:
+                os.rmdir(current)
+            except OSError:
+                break
+            current = os.path.dirname(current)
+
+    def _with_guidance(self, role, prompt):
+        if not self.local:
+            return prompt
+        text = inline_guidance(role, KIT)
+        if not text:
+            return prompt
+        return (
+            prompt.rstrip()
+            + "\n\nKit guidance (these files are not installed in the target repo; follow this text):\n\n"
+            + text
+            + "\n"
+        )
+
+    def _create_worktree(self, branch, base):
+        path = localmode.worktree_path(self.project, self.cfg, branch) if self.local else None
+        return worktree.create(branch, path=path, base=base, cwd=self.project)
 
     def plan(self):
         with open(os.path.join(KIT, "templates", "plan.md")) as fh:
@@ -306,13 +380,22 @@ class Pipeline:
                 plans_dir=self.plans_dir, candidates=candidates, lessons=lessons, template=template,
                 stack_notes=stacklib.instructions(self.cfg),
             )
+            if self.local:
+                prompt += (
+                    "\nLocal mode: do not create or edit files in the target repository. "
+                    f"Emit each plan only as a <<<PLAN {self.plans_dir}/<file>.md block. "
+                    "The orchestrator stores plans outside the repo.\n"
+                )
+            prompt = self._with_guidance("planner", prompt)
             res = self.runner.run("planner", prompt, self.project, self.base_ref(), name=f"plan #{n}")
+            if res.ok:
+                self._write_plan_blocks(res.output)
+            self._harvest_project_plans()
             if not res.ok:
                 issue.update(status="plan_failed", error=res.error)
                 self._record(f"issue-{n}", "plan", False, res, res.error)
                 self.state.save()
                 continue
-            self._write_plan_blocks(res.output)
             plans = self._plans_for_issue(n)
             problems = [f"{rel}: {p}" for rel, pl in plans for p in check_plan(pl)]
             if not plans:
@@ -338,7 +421,7 @@ class Pipeline:
     # architect
 
     def _plan_path(self, task):
-        return os.path.join(self.project, task["plan"])
+        return self._plan_file(task["plan"])
 
     def _plan_text(self, task):
         with open(self._plan_path(task)) as fh:
@@ -374,6 +457,9 @@ class Pipeline:
         return sorted(tasks, key=lambda t: (t["created_at"], t["id"]))
 
     def _sync_plan(self, task):
+        """Copy the plan into the worktree. Local mode keeps it outside so it cannot be committed."""
+        if self.local:
+            return self._plan_path(task)
         dest = os.path.join(task["worktree"], task["plan"])
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest, "w") as fh:
@@ -396,11 +482,18 @@ class Pipeline:
         if task.get("feedback"):
             feedback = f"\nThe previous attempt failed review. Fix only these findings:\n{task['feedback']}\n"
         author = git_author.resolve(self.cfg)
+        shown = self._plan_path(task) if self.local else task["plan"]
         prompt = CODER_PROMPT.format(
-            feedback=feedback, plan_path=task["plan"], plan=self._plan_text(task),
+            feedback=feedback, plan_path=shown, plan=self._plan_text(task),
             author_name=author["name"], author_email=author["email"],
             coauthor_rule=git_author.coauthor_instruction(self.cfg),
         )
+        if self.local:
+            prompt += (
+                "\nThe implement-task procedure is inlined below. "
+                "Do not look for skills or rules inside this repo, and do not commit plan files.\n"
+            )
+        prompt = self._with_guidance("coder", prompt)
         cloud = self.runner.mode("coder") == "cloud"
         try:
             if cloud:
@@ -416,10 +509,10 @@ class Pipeline:
                         sh(["git", "merge", "--ff-only", "FETCH_HEAD"], task["worktree"])
                     else:
                         task["branch"] = branch
-                        task["worktree"] = worktree.create(branch, base=f"origin/{branch}", cwd=self.project)
+                        task["worktree"] = self._create_worktree(branch, f"origin/{branch}")
             else:
                 if not (task.get("worktree") and os.path.isdir(task["worktree"])):
-                    task["worktree"] = worktree.create(task["branch"], base=base, cwd=self.project)
+                    task["worktree"] = self._create_worktree(task["branch"], base)
                 self._sync_plan(task)
                 res = self.runner.run("coder", prompt, task["worktree"], base, name=task["id"])
         except RuntimeError as exc:
@@ -480,12 +573,17 @@ class Pipeline:
                 continue
             prompt = VERIFIER_PROMPT.format(
                 plan=self._plan_text(task), base=self.base_ref(), diff=self._diff(task))
+            prompt = self._with_guidance("verifier", prompt)
             res = self.runner.run("verifier", prompt, task["worktree"], self.base_ref(),
                                   name=f"verify {task['id']}")
             verdict = parse_verdict(res.output) if res.ok else None
             self._record(task["id"], "qa", verdict == "PASS", res, verdict or res.error or "no verdict")
             for lesson in parse_lessons(res.output):
-                ctx.add_lesson(self.project, task["files"], lesson, source=f"verifier:{task['id']}", now=self.clock())
+                ctx.add_lesson(
+                    self.project, task["files"], lesson,
+                    source=f"verifier:{task['id']}", now=self.clock(),
+                    state_dir=self.paths["ctx_state"],
+                )
             if verdict == "PASS":
                 task.update(status="verified", verdict="PASS")
                 self.state.save()
@@ -507,7 +605,10 @@ class Pipeline:
         values = {
             "goal": goal, "issue": task["issue"], "test_command": plan.test_command,
             "manual_test": plan.sections.get("manual test", "").strip(),
-            "plan_path": task["plan"], "attempts": task["attempts"], "verdict": task.get("verdict", "n/a"),
+            "plan_path": (
+                f"{task['plan']} (kept outside the repo in local mode)" if self.local else task["plan"]
+            ),
+            "attempts": task["attempts"], "verdict": task.get("verdict", "n/a"),
         }
         for key, value in values.items():
             body = body.replace("{{" + key + "}}", str(value))
@@ -576,6 +677,8 @@ class Pipeline:
 
     def status_lines(self):
         lines = []
+        if self.local:
+            lines.append(f"local mode: {self.paths['home']}")
         for issue in sorted(self.state.issues.values(), key=lambda i: i["number"]):
             lines.append(f"issue #{issue['number']:<5} {issue['status']:<12} {issue['title'][:60]}")
         for task in sorted(self.state.tasks.values(), key=lambda t: t["id"]):
@@ -585,16 +688,21 @@ class Pipeline:
 
 
 def build(project, args):
-    cfg = config_mod.load(project)
+    overrides = {}
+    if getattr(args, "base_branch", None):
+        overrides["base_branch"] = args.base_branch
+    if getattr(args, "local", False):
+        overrides["local_mode"] = True
+    cfg = config_mod.load(project, getattr(args, "config", None), overrides or None)
     if getattr(args, "cloud", False):
         cfg["modes"] = {role: "cloud" for role in cfg["modes"]}
     if getattr(args, "coder_mode", None):
         cfg["modes"]["coder"] = args.coder_mode
-    state_dir = os.path.join(project, cfg["state_dir"])
+    paths = localmode.layout(project, cfg)
     return Pipeline(
         project, cfg,
-        State(os.path.join(state_dir, "state.json")),
-        Events(os.path.join(state_dir, "events.jsonl")),
+        State(os.path.join(paths["state"], "state.json")),
+        Events(os.path.join(paths["state"], "events.jsonl")),
         GitHub(cwd=project),
         Runner(cfg, project),
         dry_run=args.dry_run,
@@ -604,6 +712,10 @@ def build(project, args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", default=".")
+    ap.add_argument("--config", help="config file applied after <project>/agent-kit.json")
+    ap.add_argument("--base-branch", help="override base_branch from config")
+    ap.add_argument("--local", action="store_true",
+                    help="keep state, plans, briefs, and worktrees outside the target repo")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--cloud", action="store_true", help="run every role as a Cloud Agent")
     ap.add_argument("--coder-mode", choices=["local", "cloud"])

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Pre-checks before QA. Exit 0 only if all pass; prints only failures.
 
-Usage: precheck.py PLAN.md [--base BRANCH] [--repo .] [--skip-tests]
+Usage: precheck.py PLAN.md [--base BRANCH] [--repo .] [--config FILE] [--skip-tests]
 
---base defaults to agent-kit.json `base_branch` when that file exists, else main.
+PLAN.md may live outside the repo. --base defaults to --config `base_branch`,
+else agent-kit.json, else main.
 Test files include pytest modules and Jest `*.spec.ts` / `*.e2e-spec.ts`.
 """
 import argparse
@@ -193,11 +194,15 @@ def check_test_integrity(lines):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("plan")
-    ap.add_argument("--base", default=None, help="base branch (default: agent-kit.json or main)")
+    ap.add_argument("--base", default=None, help="base branch (default: --config, agent-kit.json, or main)")
     ap.add_argument("--repo", default=".")
+    ap.add_argument("--config", help="config file whose base_branch overrides agent-kit.json")
     ap.add_argument("--skip-tests", action="store_true")
     args = ap.parse_args(argv)
-    args.base = stacklib.read_base_branch(args.repo, args.base)
+    if args.config and not os.path.isfile(args.config):
+        print(f"config not found: {args.config}", file=sys.stderr)
+        return 1
+    args.base = stacklib.read_base_branch(args.repo, args.base, config_path=args.config)
 
     with open(args.plan) as fh:
         plan = parse_plan(fh.read())

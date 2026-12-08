@@ -5,11 +5,13 @@
 so the first commit in the worktree uses that identity.
 
 Usage:
-  worktree.py create BRANCH [--path DIR] [--base BRANCH]
+  worktree.py create BRANCH [--path DIR] [--base BRANCH] [--config FILE] [--local]
   worktree.py remove PATH [--force]
   worktree.py list
 
---base defaults to agent-kit.json `base_branch` when that file exists, else main.
+--base defaults to --config `base_branch`, else agent-kit.json, else main.
+--path may sit outside the repo. --local places the worktree under
+$AGENT_KIT_HOME/<slug>/worktrees/ and records kit paths in .git/info/exclude.
 """
 import argparse
 import os
@@ -19,6 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import git_author  # noqa: E402
+import localmode  # noqa: E402
 import stack as stacklib  # noqa: E402
 
 
@@ -70,8 +73,11 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create")
     c.add_argument("branch")
-    c.add_argument("--path")
-    c.add_argument("--base", default=None, help="base branch (default: agent-kit.json or main)")
+    c.add_argument("--path", help="worktree directory; may be outside the repo")
+    c.add_argument("--base", default=None, help="base branch (default: --config, agent-kit.json, or main)")
+    c.add_argument("--config", help="config file whose base_branch overrides agent-kit.json")
+    c.add_argument("--local", action="store_true",
+                   help="put the worktree under AGENT_KIT_HOME and exclude kit paths")
     r = sub.add_parser("remove")
     r.add_argument("path")
     r.add_argument("--force", action="store_true")
@@ -80,8 +86,24 @@ def main(argv=None):
 
     try:
         if args.cmd == "create":
-            base = args.base or stacklib.read_base_branch(os.getcwd())
-            print(create(args.branch, args.path, base))
+            cwd = os.getcwd()
+            if args.config and not os.path.isfile(args.config):
+                raise RuntimeError(f"config not found: {args.config}")
+            base = args.base or stacklib.read_base_branch(cwd, config_path=args.config)
+            path = args.path
+            if args.local:
+                root = repo_root(cwd)
+                files = localmode.merged_file_config(root, args.config)
+                cfg = {
+                    "local_mode": True,
+                    "plans_dir": files.get("plans_dir") or "docs/plans",
+                    "briefs_dir": files.get("briefs_dir") or "docs/briefs",
+                    "state_dir": files.get("state_dir") or ".agent-kit",
+                }
+                if not path:
+                    path = localmode.worktree_path(root, cfg, args.branch)
+                localmode.ensure_exclude(root, localmode.exclude_patterns(cfg))
+            print(create(args.branch, path, base, cwd=cwd))
         elif args.cmd == "remove":
             remove(args.path, args.force)
         else:

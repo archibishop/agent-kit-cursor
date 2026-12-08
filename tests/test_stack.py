@@ -255,6 +255,11 @@ class BaseBranch(unittest.TestCase):
             write(tmp, "agent-kit.json", '{"base_branch": "develop"}\n')
             self.assertEqual(stack.read_base_branch(tmp), "develop")
             self.assertEqual(stack.read_base_branch(tmp, "release"), "release")
+            external = os.path.join(tmp, "external.json")
+            with open(external, "w") as fh:
+                fh.write('{"base_branch": "staging"}\n')
+            self.assertEqual(stack.read_base_branch(tmp, config_path=external), "staging")
+            self.assertEqual(stack.read_base_branch(tmp, "release", config_path=external), "release")
 
 
 class InstallStack(unittest.TestCase):

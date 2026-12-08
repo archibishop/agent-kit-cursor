@@ -199,6 +199,38 @@ class Precheck(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("focused tests failed", out.getvalue())
 
+    def test_plan_outside_the_repo(self):
+        write(self.root, "src/calc.py", "def add(a, b):\n    return a + b\n")
+        with tempfile.TemporaryDirectory() as outside:
+            plan_path = os.path.join(outside, "plan.md")
+            with open(plan_path, "w") as fh:
+                fh.write(self.plan())
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = precheck.main([plan_path, "--repo", self.root, "--skip-tests", "--base", "main"])
+            self.assertEqual(code, 0, out.getvalue())
+
+    def test_config_file_base_overrides_agent_kit_json(self):
+        sh(self.root, "git", "branch", "develop")
+        write(self.root, "agent-kit.json", '{"base_branch": "main"}\n')
+        sh(self.root, "git", "add", "-A")
+        sh(self.root, "git", "commit", "-m", "config")
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            fh.write('{"base_branch": "develop"}\n')
+            external = fh.name
+        self.addCleanup(os.remove, external)
+        with tempfile.TemporaryDirectory() as outside:
+            plan_path = os.path.join(outside, "plan.md")
+            with open(plan_path, "w") as fh:
+                fh.write(self.plan())
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = precheck.main([plan_path, "--repo", self.root, "--skip-tests", "--config", external])
+        self.assertEqual(code, 1, out.getvalue() + err.getvalue())
+        self.assertIn("agent-kit.json", out.getvalue())
+        self.assertNotIn("against main", out.getvalue())
+
 
 class Worktree(unittest.TestCase):
     def test_create_list_remove(self):
@@ -212,6 +244,41 @@ class Worktree(unittest.TestCase):
             self.assertIn("agent/1-1-demo", worktree.git("worktree", "list", cwd=repo))
             worktree.remove(path, cwd=repo)
             self.assertFalse(os.path.exists(path))
+
+    def test_external_path_and_local_flag_honour_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "proj")
+            os.makedirs(repo)
+            init_repo(repo)
+            sh(repo, "git", "checkout", "-b", "develop")
+            write(repo, "develop.txt", "develop\n")
+            sh(repo, "git", "add", "-A")
+            sh(repo, "git", "commit", "-m", "develop")
+            sh(repo, "git", "checkout", "main")
+            outside = os.path.join(tmp, "outside-wt")
+            cfg = os.path.join(tmp, "kit.json")
+            with open(cfg, "w") as fh:
+                fh.write('{"base_branch": "develop"}\n')
+            home = os.path.join(tmp, "home")
+            previous = os.getcwd()
+            os.environ["AGENT_KIT_HOME"] = home
+            os.chdir(repo)
+            try:
+                code = worktree.main(["create", "agent/manual", "--path", outside, "--base", "develop"])
+                self.assertEqual(code, 0, "external --path create failed")
+                self.assertTrue(os.path.isfile(os.path.join(outside, "develop.txt")))
+                code = worktree.main(["create", "agent/from-config", "--local", "--config", cfg])
+                self.assertEqual(code, 0, "local create failed")
+            finally:
+                os.chdir(previous)
+                os.environ.pop("AGENT_KIT_HOME", None)
+            local_wt = os.path.join(home, "proj", "worktrees", "agent-from-config")
+            self.assertTrue(os.path.isfile(os.path.join(local_wt, "develop.txt")))
+            with open(os.path.join(repo, ".git", "info", "exclude")) as fh:
+                text = fh.read()
+            self.assertIn(".agent-kit/", text)
+            self.assertIn("docs/plans/", text)
+            self.assertIn("agent-kit.json", text)
 
 
 class Install(unittest.TestCase):

@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Run the orchestrator in local mode against any checkout of a target repo.
+
+The kit stays in this clone. Nothing is installed into the target, and nothing
+from the kit is committed there. State, plans, briefs, the context store, and
+worktrees live under ``$AGENT_KIT_HOME/<repo-slug>/`` (default ``~/.agent-kit``).
+
+Examples:
+  scripts/agent-kit-local --project ~/code/omukozi-backend --base-branch develop all
+  scripts/agent-kit-local --project ~/code/omukozi-django --base-branch main status
+"""
+import os
+import sys
+
+KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUN = os.path.join(KIT, "orchestrator", "run.py")
+
+if __name__ == "__main__":
+    os.execv(sys.executable, [sys.executable, RUN, "--local", *sys.argv[1:]])

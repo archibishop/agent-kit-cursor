@@ -2,12 +2,14 @@
 """Context store: fast codebase lookups and path-scoped lessons. Stdlib only.
 
 Usage:
-  ctx.py [--root DIR] index
-  ctx.py [--root DIR] lookup TERM [TERM...] [--limit N]
-  ctx.py [--root DIR] map PATH [PATH...]
-  ctx.py [--root DIR] lessons add --paths GLOB [GLOB...] --text TEXT [--source S]
-  ctx.py [--root DIR] lessons for PATH [PATH...]
-  ctx.py [--root DIR] lessons list [--since YYYY-MM-DD]
+  ctx.py [--root DIR] [--state-dir DIR] index
+  ctx.py [--root DIR] [--state-dir DIR] lookup TERM [TERM...] [--limit N]
+  ctx.py [--root DIR] [--state-dir DIR] map PATH [PATH...]
+  ctx.py [--root DIR] [--state-dir DIR] lessons add --paths GLOB [GLOB...] --text TEXT [--source S]
+  ctx.py [--root DIR] [--state-dir DIR] lessons for PATH [PATH...]
+  ctx.py [--root DIR] [--state-dir DIR] lessons list [--since YYYY-MM-DD]
+
+`--state-dir` stores ctx.db and lessons.jsonl outside the repo (local mode).
 
 `lookup` and `map` print plan-ready entries (see templates/plan.md, "Context").
 """
@@ -48,8 +50,8 @@ for _ext in (".jsx", ".ts", ".tsx", ".mjs"):
 SIGNATURE_PATTERNS[".kt"] = SIGNATURE_PATTERNS[".java"]
 
 
-def connect(root):
-    state = os.path.join(root, STATE_DIR)
+def connect(root, state_dir=None):
+    state = state_dir or os.path.join(root, STATE_DIR)
     os.makedirs(state, exist_ok=True)
     conn = sqlite3.connect(os.path.join(state, "ctx.db"))
     conn.row_factory = sqlite3.Row
@@ -151,8 +153,8 @@ def summarize(path, source):
     return summary, sigs[:MAX_SIGNATURES]
 
 
-def index(root):
-    conn = connect(root)
+def index(root, state_dir=None):
+    conn = connect(root, state_dir)
     existing = {r["path"]: (r["size"], r["mtime_ns"]) for r in conn.execute("SELECT path,size,mtime_ns FROM files")}
     seen = set()
     updated = 0
@@ -183,9 +185,14 @@ def index(root):
     return {"indexed": len(seen), "updated": updated, "removed": len(removed)}
 
 
-def ensure_index(root):
-    if not os.path.exists(os.path.join(root, STATE_DIR, "ctx.db")):
-        index(root)
+def db_path(root, state_dir=None):
+    base = state_dir or os.path.join(root, STATE_DIR)
+    return os.path.join(base, "ctx.db")
+
+
+def ensure_index(root, state_dir=None):
+    if not os.path.exists(db_path(root, state_dir)):
+        index(root, state_dir=state_dir)
 
 
 def format_entry(row):
@@ -214,9 +221,9 @@ def score(row, terms):
     return total
 
 
-def lookup(root, terms, limit=8):
-    ensure_index(root)
-    conn = connect(root)
+def lookup(root, terms, limit=8, state_dir=None):
+    ensure_index(root, state_dir)
+    conn = connect(root, state_dir)
     rows = conn.execute("SELECT * FROM files").fetchall()
     conn.close()
     scored = [(score(r, terms), r) for r in rows]
@@ -225,9 +232,9 @@ def lookup(root, terms, limit=8):
     return [r for _, r in scored[:limit]]
 
 
-def map_paths(root, paths):
-    ensure_index(root)
-    conn = connect(root)
+def map_paths(root, paths, state_dir=None):
+    ensure_index(root, state_dir)
+    conn = connect(root, state_dir)
     rows = []
     for path in paths:
         row = conn.execute("SELECT * FROM files WHERE path=?", (path,)).fetchone()
@@ -237,12 +244,14 @@ def map_paths(root, paths):
     return rows
 
 
-def lessons_path(root):
+def lessons_path(root, state_dir=None):
+    if state_dir:
+        return os.path.join(state_dir, "lessons.jsonl")
     return os.path.join(root, LESSONS_FILE)
 
 
-def read_lessons(root):
-    path = lessons_path(root)
+def read_lessons(root, state_dir=None):
+    path = lessons_path(root, state_dir)
     if not os.path.exists(path):
         return []
     out = []
@@ -254,9 +263,9 @@ def read_lessons(root):
     return out
 
 
-def add_lesson(root, paths, text, source="manual", now=None):
+def add_lesson(root, paths, text, source="manual", now=None, state_dir=None):
     text = text.strip()
-    for existing in read_lessons(root):
+    for existing in read_lessons(root, state_dir):
         if existing["text"] == text and sorted(existing["paths"]) == sorted(paths):
             return False
     entry = {
@@ -265,16 +274,16 @@ def add_lesson(root, paths, text, source="manual", now=None):
         "text": text,
         "source": source,
     }
-    path = lessons_path(root)
+    path = lessons_path(root, state_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return True
 
 
-def lessons_for(root, paths):
+def lessons_for(root, paths, state_dir=None):
     matched = []
-    for lesson in read_lessons(root):
+    for lesson in read_lessons(root, state_dir):
         if any(fnmatch.fnmatch(p, g) or p == g or (g.endswith("/") and p.startswith(g))
                for p in paths for g in lesson["paths"]):
             if lesson["text"] not in matched:
@@ -285,6 +294,7 @@ def lessons_for(root, paths):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=".")
+    ap.add_argument("--state-dir", help="directory for ctx.db and lessons.jsonl, outside the repo in local mode")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("index")
     lk = sub.add_parser("lookup")
@@ -304,23 +314,25 @@ def main(argv=None):
     ll.add_argument("--since")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.root)
+    state_dir = os.path.abspath(args.state_dir) if args.state_dir else None
 
     if args.cmd == "index":
-        r = index(root)
+        r = index(root, state_dir=state_dir)
         print(f"indexed {r['indexed']} files ({r['updated']} updated, {r['removed']} removed)")
     elif args.cmd == "lookup":
-        for row in lookup(root, args.terms, args.limit):
+        for row in lookup(root, args.terms, args.limit, state_dir=state_dir):
             print(format_entry(row))
     elif args.cmd == "map":
-        for row in map_paths(root, args.paths):
+        for row in map_paths(root, args.paths, state_dir=state_dir):
             print(format_entry(row))
     elif args.lcmd == "add":
-        print("added" if add_lesson(root, args.paths, args.text, args.source) else "duplicate, skipped")
+        added = add_lesson(root, args.paths, args.text, args.source, state_dir=state_dir)
+        print("added" if added else "duplicate, skipped")
     elif args.lcmd == "for":
-        for text in lessons_for(root, args.paths):
+        for text in lessons_for(root, args.paths, state_dir=state_dir):
             print(f"- {text}")
     else:
-        for lesson in read_lessons(root):
+        for lesson in read_lessons(root, state_dir=state_dir):
             if not args.since or lesson["ts"][:10] >= args.since:
                 print(f"{lesson['ts'][:10]}  {', '.join(lesson['paths'])}: {lesson['text']}")
     return 0
