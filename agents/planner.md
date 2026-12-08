@@ -14,6 +14,6 @@ When invoked:
 2. Break into tasks under ~300 lines and one concern each.
 3. For each task, fill templates/plan.md completely.
 4. Flag tasks that need the architect.
-5. Include unit test expectations and a manual test plan.
+5. Include unit test expectations and a manual test plan. Follow `agent-kit.json`: pytest or Django TestCase for Python/Django (`tests/test_*.py`), Jest for Node (`*.test.ts`, `*.spec.ts`), and Jest plus Supertest for NestJS (`*.spec.ts`, `test/*.e2e-spec.ts`). Use that file's test command, not an example from another stack.
 
 Write plan files to `docs/plans/<issue>-<n>.md` and output only their paths.

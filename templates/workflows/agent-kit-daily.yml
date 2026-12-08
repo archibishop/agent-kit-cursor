@@ -11,6 +11,10 @@
 # Every role runs as a Cloud Agent, so the runner needs no agent CLI. Issues
 # labelled `agent-ready` are planned, coded, checked, verified, and opened as
 # PRs; the issue then swaps to `agent-pr-open`, which keeps reruns idempotent.
+# Python stays installed for the kit's own scripts. Node and NestJS repos also
+# get Node and a frozen install (npm ci, yarn, or pnpm) so precheck can run Jest.
+# The orchestrator reads base_branch, stack, and commands from agent-kit.json.
+# Keep base_branch aligned with this repository's default branch.
 # PRs opened with GITHUB_TOKEN do not trigger other workflows; use a PAT in
 # secrets.AGENT_PR_TOKEN if your PR checks must run on agent PRs.
 # Commits use git_author from the project's agent-kit.json (scripts/git_author.py).
@@ -56,6 +60,37 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Set up Node
+        if: ${{ hashFiles('package.json') != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Node dependencies
+        if: ${{ hashFiles('package.json') != '' }}
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            corepack enable
+            pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            yarn install --frozen-lockfile
+          elif [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+      - name: Install Python project dependencies
+        if: ${{ hashFiles('requirements.txt', 'requirements-dev.txt', 'pyproject.toml') != '' }}
+        run: |
+          python -m pip install --upgrade pip
+          shopt -s nullglob
+          installed=0
+          for req in requirements*.txt requirements/*.txt; do
+            python -m pip install -r "$req"
+            installed=1
+          done
+          if [ "$installed" -eq 0 ] && [ -f pyproject.toml ]; then
+            python -m pip install .
+          fi
       - name: Configure git
         run: |
           python3 .agent-kit-src/scripts/git_author.py apply --project .

@@ -35,7 +35,7 @@ agents/       Cursor subagents: planner, architect, verifier, explorer
 skills/       implement-task, qa-review, create-pr, testing-standards,
               architecture-review, task-breakdown, daily-brief
 rules/        core.mdc and commit-as-user.mdc (always on), pr-workflow.mdc
-scripts/      precheck.py, worktree.py, ctx.py, git_author.py, install.py (+ plan.py parser)
+scripts/      precheck.py, worktree.py, ctx.py, git_author.py, install.py, stack.py (+ plan.py parser)
 orchestrator/ run.py (pipeline), brief.py, agents.py, cloud.py, forge.py, state.py, config.py
 context/      SQL migrations for the context store (SQLite, see context/README.md)
 templates/    plan.md, pr-body.md, AGENTS.md.template, workflows/agent-kit-daily.yml
@@ -47,20 +47,52 @@ tests/        unit and end-to-end tests
 
 ```bash
 python3 scripts/install.py /path/to/your/project --project your-project [--with-workflows]
+python3 scripts/install.py /path/to/nestjs-app --base-branch develop --with-workflows
+python3 scripts/install.py /path/to/your/project \
+  --kit-source https://github.com/archibishop/agent-kit-cursor.git
+python3 scripts/install.py /path/to/your/project \
+  --kit-source https://github.com/archibishop/agent-kit-cursor/archive/refs/heads/main.tar.gz
 ```
 
 This copies agents, skills, and rules into the project's `.cursor/`, adds a
-thin `AGENTS.md` (edit the commands in it), an `agent-kit.json` that points at
-this kit and includes a `git_author` block (placeholders until you set the
+thin `AGENTS.md`, an `agent-kit.json` that points at this kit (with detected
+`stack` / `commands` and a `git_author` block — placeholders until you set the
 owner's GitHub noreply identity), a `.gitignore` entry for `.agent-kit/`, and
-`docs/plans/`. Existing files are skipped unless you pass `--force`. Then open
-the project in Cursor and confirm the agents and skills appear, and smoke-test
-by asking the `planner` agent to plan a small issue.
+`docs/plans/`. Existing files are skipped unless you pass `--force` or an
+explicit override flag (`--stack`, `--base-branch`, a command flag, or
+`--kit-source`). Then open the project in Cursor and confirm the agents and
+skills appear, and smoke-test by asking the `planner` agent to plan a small issue.
+
+## Stacks
+
+The installer detects the target repo and fills `stack`, `package_manager`,
+`base_branch`, and `commands` in `agent-kit.json`.
+
+| Signal | Stack |
+| --- | --- |
+| `manage.py`, or `pyproject.toml` / `requirements*.txt` that depend on Django | `django` |
+| `pyproject.toml` or `requirements*.txt` without Django | `python` |
+| `package.json` | `node` |
+| `package.json` depending on `@nestjs/core` | `nestjs` |
+
+`manage.py` wins over `package.json`. Otherwise `package.json` wins over a Python manifest. The Node package manager comes from the lockfile: `package-lock.json` → npm, `yarn.lock` → yarn, `pnpm-lock.yaml` → pnpm.
+
+Generated commands:
+
+- Django: `python manage.py test` when the repo does not use pytest, otherwise `pytest`; lint is `ruff check .` or `flake8`; format is `black --check .` (or `ruff format --check .` when only ruff is present); migrate check is `python manage.py makemigrations --check`.
+- Node: `npm test`, `npm run lint` / `npm run lint:check`, and the other scripts that exist (`format`, `format:check`, `typecheck`, `build`, `test:e2e`). Yarn and pnpm use `yarn <script>` and `pnpm <script>`. `npm test` stays `npm test`.
+- NestJS uses the same Node rules. A typical app gets `npm test` (Jest, `*.spec.ts`), `npm run test:e2e` (Supertest, `test/*.e2e-spec.ts`), `npm run lint:check`, `npm run format:check`, `npm run typecheck`, and `npm run build`.
+
+Overrides, highest priority last: detection, then a `stack` / `commands` / `base_branch` / `package_manager` block already in `agent-kit.json`, then flags (`--stack`, `--base-branch`, `--package-manager`, `--test`, `--e2e`, `--lint`, `--format`, `--typecheck`, `--build`, `--migrate`). Precheck and `worktree.py create` read `base_branch` from `agent-kit.json` when `--base` is omitted. Origin's default branch is detected at install time, so a repo whose default branch is `develop` does not stay pinned to `main`.
+
+`--kit-source` accepts a local directory, a git URL, or a `.tar.gz` / `.tgz` / `.zip` archive (a local file or an `https` URL). The archive or URL is what `agent-kit.json` records, which is what you want when the target VM cannot see the machine where you ran the installer. If `git clone` of a GitHub URL fails, the installer tries the repository's `main` then `master` archive. The daily workflow still checks the kit out to `.agent-kit-src` and always runs the kit scripts with Python. Node repos also get `actions/setup-node` and `npm ci` (or the yarn/pnpm frozen install).
+
+`ctx.py` indexes Python with `ast` and TypeScript/JavaScript with light patterns. Precheck treats `*.spec.ts` and `*.e2e-spec.ts` as tests and flags Jest `it.skip` / `xtest` / `fit` the same way it flags `pytest.mark.skip`.
 
 ## Context store
 
 `scripts/ctx.py` replaces broad exploration with lookups. It indexes the project
-(Python via `ast`, other languages via light patterns) into
+(Python via `ast`, TypeScript and JavaScript via light patterns, other languages the same way) into
 `.agent-kit/ctx.db`, and keeps lessons in the committed `docs/lessons.jsonl`.
 
 ```bash
@@ -112,7 +144,19 @@ Everything is optional; defaults are in `orchestrator/config.py`.
 
 ```json
 {
-  "base_branch": "main",
+  "kit_path": "https://github.com/archibishop/agent-kit-cursor.git",
+  "base_branch": "develop",
+  "stack": "nestjs",
+  "package_manager": "npm",
+  "commands": {
+    "test": "npm test",
+    "e2e": "npm run test:e2e",
+    "lint": "npm run lint:check",
+    "format": "npm run format:check",
+    "typecheck": "npm run typecheck",
+    "build": "npm run build",
+    "migrate": ""
+  },
   "wave_size": 4,
   "max_attempts": 2,
   "max_prs_per_day": 12,
@@ -170,11 +214,11 @@ lessons plus recurring failure reasons. Volume is never reported without those q
 3. For each non-overlapping plan, create a worktree and run the
    `implement-task` skill in it:
    ```bash
-   python3 scripts/worktree.py create agent/42-2-tax-rounding --base main
+   python3 scripts/worktree.py create agent/42-2-tax-rounding --base develop
    ```
 4. Run the pre-checks from inside the worktree. Nothing reaches QA unless they pass:
    ```bash
-   python3 /path/to/agent-kit-cursor/scripts/precheck.py docs/plans/42-2.md --base main
+   python3 /path/to/agent-kit-cursor/scripts/precheck.py docs/plans/42-2.md --base develop
    ```
    It checks plan completeness, files changed against "Files to change",
    diff size against `max_lines`, a secrets scan, test integrity (no removed

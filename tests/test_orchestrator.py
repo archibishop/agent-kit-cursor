@@ -200,6 +200,9 @@ class TestHappyPath(PipelineCase):
         self.assertIn("src/calc.py", planner_prompt)
         self.assertIn("## Acceptance Criteria", planner_prompt)
         self.assertIn("#7: Fix add", planner_prompt)
+        self.assertIn("Project stack:", planner_prompt)
+        self.assertIn("pytest or Django TestCase", planner_prompt)
+        self.assertIn("Jest and Supertest", planner_prompt)
 
     def test_pr_commit_author_comes_from_config(self):
         keys = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")

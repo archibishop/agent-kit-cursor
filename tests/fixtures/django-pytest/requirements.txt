@@ -1,0 +1,5 @@
+Django>=4.2
+pytest>=8
+pytest-django>=4
+ruff>=0.6
+flake8>=7

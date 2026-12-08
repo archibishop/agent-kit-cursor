@@ -9,6 +9,17 @@ import os
 
 DEFAULTS = {
     "base_branch": "main",
+    "stack": None,
+    "package_manager": None,
+    "commands": {
+        "test": None,
+        "e2e": None,
+        "lint": None,
+        "format": None,
+        "typecheck": None,
+        "build": None,
+        "migrate": None,
+    },
     "label": "agent-ready",
     "pr_label": "agent-pr-open",
     "bug_label": "bug",

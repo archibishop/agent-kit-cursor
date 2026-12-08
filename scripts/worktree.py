@@ -5,9 +5,11 @@
 so the first commit in the worktree uses that identity.
 
 Usage:
-  worktree.py create BRANCH [--path DIR] [--base main]
+  worktree.py create BRANCH [--path DIR] [--base BRANCH]
   worktree.py remove PATH [--force]
   worktree.py list
+
+--base defaults to agent-kit.json `base_branch` when that file exists, else main.
 """
 import argparse
 import os
@@ -15,7 +17,9 @@ import re
 import subprocess
 import sys
 
-import git_author
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import git_author  # noqa: E402
+import stack as stacklib  # noqa: E402
 
 
 def git(*args, cwd=None):
@@ -67,7 +71,7 @@ def main(argv=None):
     c = sub.add_parser("create")
     c.add_argument("branch")
     c.add_argument("--path")
-    c.add_argument("--base", default="main")
+    c.add_argument("--base", default=None, help="base branch (default: agent-kit.json or main)")
     r = sub.add_parser("remove")
     r.add_argument("path")
     r.add_argument("--force", action="store_true")
@@ -76,7 +80,8 @@ def main(argv=None):
 
     try:
         if args.cmd == "create":
-            print(create(args.branch, args.path, args.base))
+            base = args.base or stacklib.read_base_branch(os.getcwd())
+            print(create(args.branch, args.path, base))
         elif args.cmd == "remove":
             remove(args.path, args.force)
         else:
