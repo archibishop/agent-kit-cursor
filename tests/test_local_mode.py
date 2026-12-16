@@ -242,7 +242,8 @@ class Guidance(unittest.TestCase):
         self.assertIn("Start a fresh chat when the context ring is high.", coder)
         self.assertIn("One logical change per PR.", coder)
         self.assertNotIn("name: implement-task", coder)
-        self.assertNotIn("commit-as-user", coder)
+        # The kit ships commit-as-user.mdc; guidance includes it when present.
+        self.assertIn("### rules/commit-as-user.mdc", coder)
 
         verifier = guidance.inline_guidance("verifier")
         self.assertIn("Follow the verifier agent instructions.", verifier)
