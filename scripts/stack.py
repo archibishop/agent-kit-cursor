@@ -353,8 +353,21 @@ def detect_base_branch(root):
     return "main"
 
 
-def read_base_branch(start, explicit=None):
-    """CLI override, else agent-kit.json `base_branch`, else main."""
+def _base_branch_in(path):
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(data, dict) and data.get("base_branch"):
+        return str(data["base_branch"])
+    return None
+
+
+def read_base_branch(start, explicit=None, config_path=None):
+    """CLI ``--base``, else ``--config`` ``base_branch``, else agent-kit.json, else main."""
     if explicit:
         return explicit
     root = start or "."
@@ -367,7 +380,7 @@ def read_base_branch(start, explicit=None):
             root = result.stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):
         pass
-    configured = read_config(root).get("base_branch")
+    configured = _base_branch_in(config_path) or read_config(root).get("base_branch")
     if configured:
         return str(configured)
     return "main"

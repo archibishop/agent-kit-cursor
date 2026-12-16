@@ -3,6 +3,7 @@
 
 Deterministic: gathers merged PRs, state, events, and lessons, then renders
 Markdown. Writes <project>/docs/briefs/<date>.md unless --stdout is given.
+In local mode the brief is written under $AGENT_KIT_HOME/<repo-slug>/briefs/.
 
 Usage: brief.py [--project DIR] [--date YYYY-MM-DD] [--hours 24] [--stdout]
 """
@@ -19,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "scripts"))
 
 import config as config_mod  # noqa: E402
 import ctx  # noqa: E402
+import localmode  # noqa: E402
 from forge import GitHub  # noqa: E402
 from state import Events, State  # noqa: E402
 
@@ -147,13 +149,22 @@ def render(data, date, queue_size=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project", default=".")
+    ap.add_argument("--config", help="config file applied after <project>/agent-kit.json")
+    ap.add_argument("--base-branch", help="override base_branch from config")
+    ap.add_argument("--local", action="store_true",
+                    help="read state and write the brief under AGENT_KIT_HOME")
     ap.add_argument("--date", help="end of the window, default today (UTC)")
     ap.add_argument("--hours", type=int, default=24)
     ap.add_argument("--stdout", action="store_true")
     args = ap.parse_args(argv)
 
     project = os.path.abspath(args.project)
-    cfg = config_mod.load(project)
+    overrides = {}
+    if args.base_branch:
+        overrides["base_branch"] = args.base_branch
+    if args.local:
+        overrides["local_mode"] = True
+    cfg = config_mod.load(project, args.config, overrides or None)
     if args.date:
         until = datetime.datetime.strptime(args.date, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc) \
             + datetime.timedelta(days=1)
@@ -163,7 +174,8 @@ def main(argv=None):
     date = (until - datetime.timedelta(seconds=1)).strftime("%Y-%m-%d")
     since_date = since.strftime("%Y-%m-%d")
 
-    state_dir = os.path.join(project, cfg["state_dir"])
+    paths = localmode.layout(project, cfg)
+    state_dir = paths["state"]
     state = State(os.path.join(state_dir, "state.json"))
     events = Events(os.path.join(state_dir, "events.jsonl")).read()
     forge = GitHub(cwd=project)
@@ -175,12 +187,12 @@ def main(argv=None):
         print(f"warning: forge data unavailable ({exc}); brief covers local state only", file=sys.stderr)
         merged, bugs, queue = [], [], None
 
-    data = collect(cfg, state, events, merged, bugs, ctx.read_lessons(project), since, until)
+    data = collect(cfg, state, events, merged, bugs, ctx.read_lessons(project, state_dir=paths["ctx_state"]), since, until)
     text = render(data, date, queue)
     if args.stdout:
         print(text, end="")
     else:
-        path = os.path.join(project, cfg["briefs_dir"], f"{date}.md")
+        path = os.path.join(paths["briefs"], f"{date}.md")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)

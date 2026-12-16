@@ -35,7 +35,8 @@ agents/       Cursor subagents: planner, architect, verifier, explorer
 skills/       implement-task, qa-review, create-pr, testing-standards,
               architecture-review, task-breakdown, daily-brief
 rules/        core.mdc and commit-as-user.mdc (always on), pr-workflow.mdc
-scripts/      precheck.py, worktree.py, ctx.py, git_author.py, install.py, stack.py (+ plan.py parser)
+scripts/      precheck.py, worktree.py, ctx.py, git_author.py, install.py, stack.py,
+              localmode.py, agent-kit-local (+ plan.py parser)
 orchestrator/ run.py (pipeline), brief.py, agents.py, cloud.py, forge.py, state.py, config.py
 context/      SQL migrations for the context store (SQLite, see context/README.md)
 templates/    plan.md, pr-body.md, AGENTS.md.template, workflows/agent-kit-daily.yml
@@ -62,6 +63,33 @@ owner's GitHub noreply identity), a `.gitignore` entry for `.agent-kit/`, and
 explicit override flag (`--stack`, `--base-branch`, a command flag, or
 `--kit-source`). Then open the project in Cursor and confirm the agents and
 skills appear, and smoke-test by asking the `planner` agent to plan a small issue.
+
+## Local mode
+
+Run the orchestrator from a clone of this kit against any repo. Nothing is
+installed into that repo, and no kit file is committed there. Pass `--local`,
+or set `local_mode: true` in the config file.
+
+```bash
+# NestJS app whose default branch is develop
+~/agent-kit-cursor/scripts/agent-kit-local \
+  --project ~/code/omukozi-backend --base-branch develop all
+
+# Django app
+~/agent-kit-cursor/scripts/agent-kit-local \
+  --project ~/code/omukozi-django --base-branch main all
+```
+
+Config precedence is defaults, then `<project>/agent-kit.json` if it exists,
+then `--config FILE`, then CLI flags (`--base-branch`, `--local`, `--cloud`,
+`--coder-mode`). `AGENT_KIT_HOME` overrides `~/.agent-kit`.
+
+The target repo gets no committed changes. The only writes inside it are
+git-internal: lines appended to `.git/info/exclude` (`.agent-kit/`, the plans
+directory, and `agent-kit.json`), and worktree metadata under `.git/worktrees/`
+while a task checkout exists. Both are shared by worktrees and never committed.
+State, events, plans, briefs, `ctx.db`, lessons, and task worktrees live under
+`~/.agent-kit/<owner-repo>/`. See [docs/local-mode.md](docs/local-mode.md).
 
 ## Stacks
 
@@ -109,6 +137,7 @@ python3 scripts/ctx.py --root . lessons for src/billing.py
 architect, coder, and verifier; intake, conflict checks, worktrees, pre-checks,
 commits, pushes, PRs, and labels are code. State is in `.agent-kit/state.json`
 so any step can be rerun, and `.agent-kit/events.jsonl` records time and tokens.
+Local mode stores both outside the repo; see [Local mode](#local-mode).
 
 ```bash
 python3 /path/to/kit/orchestrator/run.py all              # whole loop
