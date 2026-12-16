@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Pre-checks before QA. Exit 0 only if all pass; prints only failures.
 
-Usage: precheck.py PLAN.md [--base main] [--repo .] [--skip-tests]
+Usage: precheck.py PLAN.md [--base BRANCH] [--repo .] [--skip-tests]
+
+--base defaults to agent-kit.json `base_branch` when that file exists, else main.
+Test files include pytest modules and Jest `*.spec.ts` / `*.e2e-spec.ts`.
 """
 import argparse
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stack as stacklib  # noqa: E402
 from plan import parse_plan  # noqa: E402
 
 SECRET_PATTERNS = [
@@ -28,9 +33,25 @@ SKIP_PATTERNS = [
     re.compile(r"\bpytest\.skip\("),
     re.compile(r"@unittest\.skip"),
     re.compile(r"\b(?:it|test|describe)\.(?:skip|only)\("),
-    re.compile(r"\bx(?:it|describe)\("),
+    re.compile(r"\bx(?:it|test|describe)\("),
+    re.compile(r"\bf(?:it|test|describe)\("),
 ]
 ASSERT_RE = re.compile(r"\bassert|\bexpect\(|\.should\b|self\.assert\w+\(")
+TEST_SUFFIXES = (
+    ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx", ".spec.mjs",
+    ".e2e-spec.ts", ".e2e-spec.tsx", ".e2e-spec.js", ".e2e-spec.jsx",
+    ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".test.mjs",
+)
+
+
+def clear_bytecode(repo):
+    """Drop __pycache__ so a same-second rewrite is not hidden by a stale pyc."""
+    skip = {".git", "node_modules", ".venv", "venv", ".agent-kit"}
+    for dirpath, dirnames, _files in os.walk(repo):
+        dirnames[:] = [name for name in dirnames if name not in skip]
+        if "__pycache__" in dirnames:
+            shutil.rmtree(os.path.join(dirpath, "__pycache__"), ignore_errors=True)
+            dirnames.remove("__pycache__")
 
 
 def run(cmd, cwd):
@@ -49,12 +70,14 @@ def git(repo, *args):
 
 def is_test_file(path):
     name = os.path.basename(path)
+    norm = path.replace("\\", "/")
     return (
-        "tests/" in path
-        or "/test/" in path
-        or path.startswith(("tests/", "test/"))
+        "tests/" in norm
+        or "/test/" in norm
+        or norm.startswith(("tests/", "test/"))
         or name.startswith("test_")
-        or re.search(r"(_test\.|\.test\.|\.spec\.)", name) is not None
+        or name.endswith(TEST_SUFFIXES)
+        or re.search(r"(_test\.|\.test\.|\.spec\.|\.e2e-spec\.)", name) is not None
     )
 
 
@@ -170,10 +193,11 @@ def check_test_integrity(lines):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("plan")
-    ap.add_argument("--base", default="main")
+    ap.add_argument("--base", default=None, help="base branch (default: agent-kit.json or main)")
     ap.add_argument("--repo", default=".")
     ap.add_argument("--skip-tests", action="store_true")
     args = ap.parse_args(argv)
+    args.base = stacklib.read_base_branch(args.repo, args.base)
 
     with open(args.plan) as fh:
         plan = parse_plan(fh.read())
@@ -198,6 +222,7 @@ def main(argv=None):
     failures += check_test_integrity(lines)
 
     if not args.skip_tests and plan.test_command:
+        clear_bytecode(args.repo)
         code, out = run(plan.test_command, args.repo)
         if code != 0:
             failures.append(f"focused tests failed: {plan.test_command}\n{out.strip()}")

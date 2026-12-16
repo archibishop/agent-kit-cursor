@@ -7,4 +7,4 @@ readonly: true
 
 You are a senior architect.
 
-Produce a short ADR or design note covering modules touched, interfaces, risks, and testing implications. Update the plan file if needed.
+Produce a short ADR or design note covering modules touched, interfaces, risks, and testing implications for this repo's stack (pytest or Django TestCase, or Jest and Supertest; see `agent-kit.json`). Update the plan file if needed.

@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(KIT, "scripts"))
 import config as config_mod  # noqa: E402
 import ctx  # noqa: E402
 import git_author  # noqa: E402
+import stack as stacklib  # noqa: E402
 import worktree  # noqa: E402
 from agents import Runner  # noqa: E402
 from forge import GitHub  # noqa: E402
@@ -62,6 +63,8 @@ Lessons for those paths:
 
 Plan template:
 {template}
+
+{stack_notes}
 """
 
 ARCHITECT_PROMPT = """You are the architect. Write a short design note (modules touched, interfaces,
@@ -72,7 +75,8 @@ Do not edit files.
 """
 
 CODER_PROMPT = """Use the implement-task procedure on this plan. Implement exactly this plan and nothing else:
-write unit tests first, change only the files listed under "Files to change", run the plan's test command,
+write unit tests first using this repo's stack (pytest or Django TestCase, or Jest and Supertest),
+change only the files listed under "Files to change", run the plan's test command,
 commit your work, and finish with a 3-line summary. Do not explore outside the plan.
 {feedback}
 Before the first commit, set the author and committer to {author_name} <{author_email}>:
@@ -89,7 +93,7 @@ The plan is at {plan_path} and is reproduced here:
 """
 
 VERIFIER_PROMPT = """You are the verifier. Review only; never edit. Check every acceptance criterion
-against the diff (cite evidence), confirm unit tests exist and the test command would pass, confirm a manual
+against the diff (cite evidence), confirm unit tests exist for this stack (pytest or Django TestCase, or Jest and Supertest) and the test command would pass, confirm a manual
 test plan is present, and look for scope creep, missing edge cases, and security issues.
 
 End your reply with exactly one line `VERDICT: PASS` or `VERDICT: FAIL`. Before it, list each failure on its
@@ -300,6 +304,7 @@ class Pipeline:
             prompt = PLANNER_PROMPT.format(
                 number=n, title=issue["title"], body=issue["body"] or "(no description)",
                 plans_dir=self.plans_dir, candidates=candidates, lessons=lessons, template=template,
+                stack_notes=stacklib.instructions(self.cfg),
             )
             res = self.runner.run("planner", prompt, self.project, self.base_ref(), name=f"plan #{n}")
             if not res.ok:

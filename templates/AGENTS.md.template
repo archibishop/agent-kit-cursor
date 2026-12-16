@@ -4,29 +4,41 @@ Thin project guide for agents using agent-kit-cursor. Keep this to 50-100 lines.
 
 ## Project
 - Name: {{project}}
+- Stack: {{stack}}
 - Purpose: one sentence.
 
 ## Layout
-- `src/` — application code
-- `tests/` — unit tests
+{{layout}}
 
 ## Commands
-- Install: `...`
-- Full tests: `...`
-- Focused tests: `...` (plans name the narrowest command)
-- Lint: `...`
+- Install: `{{cmd_install}}`
+- Test: `{{cmd_test}}`
+- E2E: `{{cmd_e2e}}`
+- Lint: `{{cmd_lint}}`
+- Format: `{{cmd_format}}`
+- Typecheck: `{{cmd_typecheck}}`
+- Build: `{{cmd_build}}`
+- Migrate check: `{{cmd_migrate}}`
+- Base branch: `{{base_branch}}`
+
+Focused test commands in plan files should be the narrowest invocation of the test command above.
+
+## Testing
+{{testing_notes}}
 
 ## Agent kit
 - Kit: `{{kit}}`
-- Context lookup: `python3 {{kit}}/scripts/ctx.py lookup <terms>` and `... lessons for <paths>`
-- Pre-checks: `python3 {{kit}}/scripts/precheck.py docs/plans/<task>.md`
-- Worktree: `python3 {{kit}}/scripts/worktree.py create agent/<task>-<slug>`
-- Git author: `python3 {{kit}}/scripts/git_author.py apply` before the first commit
-- Orchestrator: `python3 {{kit}}/orchestrator/run.py all` (config in `agent-kit.json`)
+{{kit_source_line}}- Context lookup: `python3 {{kit_scripts}}/scripts/ctx.py lookup <terms>` and `... lessons for <paths>`
+- Pre-checks: `python3 {{kit_scripts}}/scripts/precheck.py docs/plans/<task>.md --base {{base_branch}}`
+- Worktree: `python3 {{kit_scripts}}/scripts/worktree.py create agent/<task>-<slug> --base {{base_branch}}`
+- Git author: `python3 {{kit_scripts}}/scripts/git_author.py apply` before the first commit
+- Orchestrator: `python3 {{kit_scripts}}/orchestrator/run.py all` (config in `agent-kit.json`)
+
+The kit's own scripts stay Python. Project commands above come from `agent-kit.json`.
 
 ## Conventions
 - One plan = one branch = one PR. Plans live in `docs/plans/`.
-- Branches are named `agent/<task>-<slug>`.
+- Branches are named `agent/<task>-<slug>` and open against `{{base_branch}}`.
 - Commits use `git_author` from `agent-kit.json` (commit-as-user rule).
 - Every change ships unit tests and a manual test plan.
 

@@ -39,6 +39,11 @@ One or two sentences describing the behaviour that changes.
 ## Test command
 pytest tests/test_billing.py -q
 
+The line above is an example for a pytest project. Use the project's command from agent-kit.json.
+Python/Django: `pytest` or `python manage.py test` (pytest or Django TestCase, `tests/test_*.py`).
+Node: `npm test` (Jest, `*.test.ts` or `*.spec.ts`).
+NestJS: `npm test` for `*.spec.ts`, and `npm run test:e2e` for `test/*.e2e-spec.ts` (Jest and Supertest).
+
 ## Manual test
 1. Call the endpoint with amount 100.005
 2. Expect tax 18.00 (not 18.01)

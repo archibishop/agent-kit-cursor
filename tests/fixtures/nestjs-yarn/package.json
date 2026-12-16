@@ -1,0 +1,15 @@
+{
+  "name": "omukozi-backend",
+  "private": true,
+  "scripts": {
+    "build": "nest build",
+    "format:check": "prettier --check .",
+    "lint:check": "eslint .",
+    "test": "jest",
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@nestjs/core": "^10.0.0"
+  }
+}

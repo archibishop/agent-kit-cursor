@@ -1,0 +1,13 @@
+{
+  "name": "sample-node",
+  "private": true,
+  "scripts": {
+    "test": "jest",
+    "lint": "eslint .",
+    "format": "prettier --check .",
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "jest": "^29.0.0"
+  }
+}

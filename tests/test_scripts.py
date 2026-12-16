@@ -148,6 +148,46 @@ class Precheck(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Manual test", out)
 
+    def test_base_defaults_to_agent_kit_json(self):
+        write(self.root, "agent-kit.json", '{"base_branch": "develop"}\n')
+        sh(self.root, "git", "add", "-A")
+        sh(self.root, "git", "commit", "-m", "config")
+        sh(self.root, "git", "branch", "develop")
+        code, out = run_precheck(self.root, self.plan())
+        self.assertEqual(code, 1)
+        self.assertIn("against develop", out)
+
+    def test_spec_and_e2e_spec_files(self):
+        self.assertTrue(precheck.is_test_file("src/app.service.spec.ts"))
+        self.assertTrue(precheck.is_test_file("src/app.e2e-spec.ts"))
+        self.assertTrue(precheck.is_test_file("test/app.e2e-spec.ts"))
+        self.assertFalse(precheck.is_test_file("src/app.service.ts"))
+        skipped = precheck.check_test_integrity([
+            ("src/a.spec.ts", "+", "fdescribe('x', () => {})"),
+            ("src/a.service.ts", "+", "it.skip('not a test file')"),
+        ])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("fdescribe", skipped[0])
+
+        spec = "src/app.service.spec.ts"
+        e2e = "src/app.e2e-spec.ts"
+        write(self.root, spec, "it('works', () => {\n  expect(1).toBe(1);\n});\n")
+        write(self.root, e2e, "it('e2e', () => {\n  expect(true).toBe(true);\n});\n")
+        sh(self.root, "git", "add", "-A")
+        sh(self.root, "git", "commit", "-m", "specs")
+        write(self.root, spec, "it.skip('works', () => {\n});\n")
+        write(self.root, e2e, "xtest('e2e', () => {\n});\n")
+        plan = self.plan().replace(
+            "- src/calc.py — add\n- tests/test_calc.py — cases\n",
+            "- src/app.service.spec.ts — unit\n- src/app.e2e-spec.ts — e2e\n",
+        )
+        code, out = run_precheck(self.root, plan)
+        self.assertEqual(code, 1, out)
+        self.assertIn("assertion removed", out)
+        self.assertIn("skip/only marker added", out)
+        self.assertIn("app.service.spec.ts", out)
+        self.assertIn("app.e2e-spec.ts", out)
+
     def test_failing_focused_tests_are_reported(self):
         plan_path = os.path.join(self.root, "plan.md")
         write(self.root, "src/calc.py", "def add(a, b):\n    return a + b\n")
