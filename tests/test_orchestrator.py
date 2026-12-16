@@ -18,6 +18,7 @@ import brief  # noqa: E402
 import cloud  # noqa: E402
 import config as config_mod  # noqa: E402
 import ctx  # noqa: E402
+import git_author  # noqa: E402
 import run as orch  # noqa: E402
 from plan import parse_plan, set_meta  # noqa: E402
 from state import Events, State  # noqa: E402
@@ -178,6 +179,11 @@ class TestHappyPath(PipelineCase):
         self.assertIn("refs/heads/agent/7-1-fix-add", remote)
         files = sh(self.project, "git", "diff", "--name-only", "main", "origin/agent/7-1-fix-add").split()
         self.assertEqual(sorted(files), ["docs/plans/7-1.md", "src/calc.py", "tests/test_calc.py"])
+        line = sh(self.project, "git", "log", "-1", "--format=%an <%ae> / %cn <%ce>", "origin/agent/7-1-fix-add")
+        self.assertEqual(line.strip(), git_author.expected_line({}))
+        coder_prompt = next(prompt for role, prompt, _cwd in runner.calls if role == "coder")
+        self.assertIn(git_author.FALLBACK_EMAIL, coder_prompt)
+        self.assertIn("cursoragent@cursor.com", coder_prompt)
 
         lessons = ctx.read_lessons(self.project)
         self.assertEqual(lessons[0]["text"], "calc tests must import add")
@@ -194,6 +200,38 @@ class TestHappyPath(PipelineCase):
         self.assertIn("src/calc.py", planner_prompt)
         self.assertIn("## Acceptance Criteria", planner_prompt)
         self.assertIn("#7: Fix add", planner_prompt)
+
+    def test_pr_commit_author_comes_from_config(self):
+        keys = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+        saved = {key: os.environ.get(key) for key in keys}
+        os.environ.update({
+            "GIT_AUTHOR_NAME": "Cursor Agent",
+            "GIT_AUTHOR_EMAIL": "cursoragent@cursor.com",
+            "GIT_COMMITTER_NAME": "Cursor Agent",
+            "GIT_COMMITTER_EMAIL": "cursoragent@cursor.com",
+        })
+
+        def restore():
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+        self.addCleanup(restore)
+        runner = FakeRunner()
+        cfg = {
+            "git_author": {"name": "Ada Lovelace", "email": "ada@example.com", "co_authored_by": False},
+        }
+        summary = self.pipeline(runner, **cfg).run_all()
+        self.assertEqual(summary, {"pr_open": 1}, self.logs)
+        line = sh(self.project, "git", "log", "-1", "--format=%an <%ae> / %cn <%ce>", "origin/agent/7-1-fix-add")
+        self.assertEqual(line.strip(), "Ada Lovelace <ada@example.com> / Ada Lovelace <ada@example.com>")
+        body = sh(self.project, "git", "log", "-1", "--format=%B", "origin/agent/7-1-fix-add")
+        self.assertNotIn("cursoragent@cursor.com", body)
+        prompt = next(text for role, text, _cwd in runner.calls if role == "coder")
+        self.assertIn("Ada Lovelace <ada@example.com>", prompt)
+        self.assertIn("Do not add a Co-authored-by trailer for Cursor", prompt)
 
     def test_rerun_is_idempotent(self):
         pipe = self.pipeline(FakeRunner())
@@ -348,16 +386,38 @@ class TestConfigAndAgents(unittest.TestCase):
             def __init__(self, code, out, err=""):
                 self.returncode, self.stdout, self.stderr = code, out, err
 
+        seen = {}
+
+        def proc(*args, **kwargs):
+            seen["env"] = kwargs.get("env")
+            return Proc(0, " hello ")
+
         cfg = config_mod.merge(config_mod.DEFAULTS, {"agent": {"command": ["fake", "{prompt}"]}})
-        ok = agents.Runner(cfg, ".", proc=lambda *a, **k: Proc(0, " hello "))
+        ok = agents.Runner(cfg, ".", proc=proc)
         res = ok.run("coder", "p", ".", "main")
         self.assertTrue(res.ok)
         self.assertEqual(res.output, "hello")
         self.assertTrue(res.tokens_estimated)
+        self.assertEqual(seen["env"]["GIT_AUTHOR_NAME"], git_author.FALLBACK_NAME)
+        self.assertEqual(seen["env"]["GIT_AUTHOR_EMAIL"], git_author.FALLBACK_EMAIL)
+        self.assertEqual(seen["env"]["GIT_COMMITTER_NAME"], git_author.FALLBACK_NAME)
+        self.assertEqual(seen["env"]["GIT_COMMITTER_EMAIL"], git_author.FALLBACK_EMAIL)
         bad = agents.Runner(cfg, ".", proc=lambda *a, **k: Proc(2, "", "kaput"))
         res = bad.run("coder", "p", ".", "main")
         self.assertFalse(res.ok)
         self.assertIn("kaput", res.error)
+
+    def test_git_author_defaults_and_merges(self):
+        self.assertEqual(
+            config_mod.DEFAULTS["git_author"],
+            {"name": "", "email": "", "co_authored_by": False},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            write(tmp, "agent-kit.json", json.dumps({"git_author": {"name": "Ada", "email": "ada@example.com"}}))
+            cfg = config_mod.load(tmp)
+        self.assertEqual(cfg["git_author"]["name"], "Ada")
+        self.assertEqual(cfg["git_author"]["email"], "ada@example.com")
+        self.assertIs(cfg["git_author"]["co_authored_by"], False)
 
 
 class FakeCloudApi(BaseHTTPRequestHandler):
@@ -453,6 +513,101 @@ class TestCloudClient(unittest.TestCase):
         self.assertEqual(follow.agent_id, "bc-1")
         self.assertEqual(FakeCloudApi.requests[0][3]["repos"][0]["startingRef"], "main")
         self.assertTrue(any(r[1] == "/v1/agents/bc-1/runs" for r in FakeCloudApi.requests))
+
+
+class TestPublishBranch(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = self._tmp.name
+        self.origin = os.path.join(root, "origin.git")
+        self.project = os.path.join(root, "proj")
+        sh(root, "git", "init", "--bare", "-b", "main", self.origin)
+        os.makedirs(self.project)
+        sh(self.project, "git", "init", "-b", "main")
+        sh(self.project, "git", "config", "user.email", "t@example.com")
+        sh(self.project, "git", "config", "user.name", "t")
+        write(self.project, "README.md", "hi\n")
+        sh(self.project, "git", "add", "README.md")
+        sh(self.project, "git", "commit", "-m", "init")
+        sh(self.project, "git", "remote", "add", "origin", self.origin)
+        sh(self.project, "git", "push", "-u", "origin", "main")
+        self.cfg = config_mod.merge(config_mod.DEFAULTS, {
+            "git_author": {"name": "Ada Lovelace", "email": "ada@example.com", "co_authored_by": False},
+        })
+
+    def cursor_env(self):
+        env = os.environ.copy()
+        env.update({
+            "GIT_AUTHOR_NAME": "Cursor Agent",
+            "GIT_AUTHOR_EMAIL": "cursoragent@cursor.com",
+            "GIT_COMMITTER_NAME": "Cursor Agent",
+            "GIT_COMMITTER_EMAIL": "cursoragent@cursor.com",
+        })
+        return env
+
+    def commit_as_cursor(self, branch=None, push=False):
+        env = self.cursor_env()
+        if branch:
+            sh(self.project, "git", "checkout", "-b", branch)
+        write(self.project, "note.txt", "x\n")
+        subprocess.run(["git", "add", "note.txt"], cwd=self.project, check=True, env=env)
+        subprocess.run(
+            ["git", "commit", "-m", "note\n\nCo-authored-by: Cursor <cursoragent@cursor.com>"],
+            cwd=self.project, check=True, env=env, capture_output=True, text=True,
+        )
+        if push:
+            sh(self.project, "git", "push", "-u", "origin", branch or "HEAD")
+
+    def test_commits_configured_author_when_env_says_cursor(self):
+        sh(self.project, "git", "checkout", "-b", "agent/dirty")
+        write(self.project, "note.txt", "x\n")
+        keys = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+        saved = {key: os.environ.get(key) for key in keys}
+        os.environ.update({key: self.cursor_env()[key] for key in keys})
+        self.addCleanup(lambda: self._restore_env(saved))
+        line = orch.publish_branch(
+            self.project, "agent/dirty", self.cfg, "main", ["agent/", "cursor/"], message="Add note",
+        )
+        self.assertEqual(line, "Ada Lovelace <ada@example.com> / Ada Lovelace <ada@example.com>")
+        remote = sh(self.project, "git", "log", "-1", "--format=%an <%ae> / %cn <%ce>", "origin/agent/dirty")
+        self.assertEqual(remote.strip(), line)
+        body = sh(self.project, "git", "log", "-1", "--format=%B", "origin/agent/dirty")
+        self.assertNotIn("cursoragent@cursor.com", body)
+
+    def test_rewrites_published_agent_tip(self):
+        self.commit_as_cursor("agent/note", push=True)
+        keys = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+        saved = {key: os.environ.get(key) for key in keys}
+        os.environ.update({key: self.cursor_env()[key] for key in keys})
+        self.addCleanup(lambda: self._restore_env(saved))
+        line = orch.publish_branch(
+            self.project, "agent/note", self.cfg, "main", ["agent/", "cursor/"],
+        )
+        self.assertEqual(line, "Ada Lovelace <ada@example.com> / Ada Lovelace <ada@example.com>")
+        remote = sh(self.project, "git", "log", "-1", "--format=%an <%ae> / %cn <%ce>", "origin/agent/note")
+        self.assertEqual(remote.strip(), line)
+        body = sh(self.project, "git", "log", "-1", "--format=%B", "origin/agent/note")
+        self.assertNotIn("cursoragent@cursor.com", body)
+        self.assertIn("note", body)
+
+    def test_refuses_to_rewrite_base_branch(self):
+        self.commit_as_cursor(push=True)
+        before = sh(self.project, "git", "rev-parse", "HEAD")
+        with self.assertRaises(RuntimeError) as caught:
+            orch.publish_branch(self.project, "main", self.cfg, "main", ["agent/", "cursor/"])
+        self.assertIn("force-push", str(caught.exception))
+        self.assertEqual(sh(self.project, "git", "rev-parse", "HEAD"), before)
+        self.assertEqual(sh(self.project, "git", "rev-parse", "origin/main"), before)
+        identity = sh(self.project, "git", "log", "-1", "--format=%an <%ae> / %cn <%ce>")
+        self.assertIn("Cursor Agent <cursoragent@cursor.com>", identity)
+
+    def _restore_env(self, saved):
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 class TestBrief(unittest.TestCase):

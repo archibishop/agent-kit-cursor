@@ -13,6 +13,8 @@
 # PRs; the issue then swaps to `agent-pr-open`, which keeps reruns idempotent.
 # PRs opened with GITHUB_TOKEN do not trigger other workflows; use a PAT in
 # secrets.AGENT_PR_TOKEN if your PR checks must run on agent PRs.
+# Commits use git_author from the project's agent-kit.json (scripts/git_author.py).
+# Placeholder or missing name/email fall back to the identity in that script.
 name: agent-kit daily
 on:
   schedule:
@@ -56,8 +58,8 @@ jobs:
           python-version: "3.12"
       - name: Configure git
         run: |
-          git config user.name "agent-kit[bot]"
-          git config user.email "agent-kit[bot]@users.noreply.github.com"
+          python3 .agent-kit-src/scripts/git_author.py apply --project .
+          python3 .agent-kit-src/scripts/git_author.py env --project . --github-env >> "$GITHUB_ENV"
       - name: Index the context store
         run: python3 .agent-kit-src/scripts/ctx.py --root . index
       - name: Run the orchestrator

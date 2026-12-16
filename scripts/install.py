@@ -2,10 +2,10 @@
 """Install the kit into a target project.
 
 Copies agents, skills, and rules into the project's .cursor/ directory, adds a
-thin AGENTS.md (if missing), docs/plans/, an agent-kit.json pointing at this kit,
-and a .gitignore entry for .agent-kit/. With --with-workflows it also installs
-the scheduled GitHub Actions workflow. Existing files are left alone unless
---force is given.
+thin AGENTS.md (if missing), docs/plans/, an agent-kit.json pointing at this kit
+(with git_author placeholders), and a .gitignore entry for .agent-kit/. With
+--with-workflows it also installs the scheduled GitHub Actions workflow.
+Existing files are left alone unless --force is given.
 
 Usage: install.py TARGET_DIR [--project NAME] [--force] [--with-workflows]
 """
@@ -14,6 +14,8 @@ import json
 import os
 import shutil
 import sys
+
+import git_author
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -54,7 +56,15 @@ def install(target, project=None, force=False, with_workflows=False):
         report.append(("skipped", config))
     else:
         with open(config, "w") as fh:
-            json.dump({"kit_path": KIT, "base_branch": "main"}, fh, indent=2)
+            json.dump({
+                "kit_path": KIT,
+                "base_branch": "main",
+                "git_author": {
+                    "name": git_author.PLACEHOLDER_NAME,
+                    "email": git_author.PLACEHOLDER_EMAIL,
+                    "co_authored_by": False,
+                },
+            }, fh, indent=2)
             fh.write("\n")
         report.append(("wrote", config))
 

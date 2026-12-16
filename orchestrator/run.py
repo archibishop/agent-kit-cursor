@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(KIT, "scripts"))
 
 import config as config_mod  # noqa: E402
 import ctx  # noqa: E402
+import git_author  # noqa: E402
 import worktree  # noqa: E402
 from agents import Runner  # noqa: E402
 from forge import GitHub  # noqa: E402
@@ -74,6 +75,14 @@ CODER_PROMPT = """Use the implement-task procedure on this plan. Implement exact
 write unit tests first, change only the files listed under "Files to change", run the plan's test command,
 commit your work, and finish with a 3-line summary. Do not explore outside the plan.
 {feedback}
+Before the first commit, set the author and committer to {author_name} <{author_email}>:
+  git config user.name "{author_name}"
+  git config user.email "{author_email}"
+Export GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME, and GIT_COMMITTER_EMAIL to the same values
+(they override git config). Every commit's author and committer must be that identity.
+Never commit as Cursor Agent or cursoragent@cursor.com. {coauthor_rule}
+Before pushing, check `git log -1 --format='%an <%ae> / %cn <%ce>'`. If it does not match, run
+`git commit --amend --reset-author --no-edit` before pushing. Never force-push a branch other people already use without the user's say-so.
 The plan is at {plan_path} and is reproduced here:
 
 {plan}
@@ -134,11 +143,53 @@ def clip(text, limit):
     return text if len(text) <= limit else text[:limit] + "\n[truncated]"
 
 
-def sh(args, cwd, check=True):
-    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+def sh(args, cwd, check=True, env=None):
+    result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env)
     if check and result.returncode != 0:
         raise RuntimeError(f"{' '.join(args[:3])} failed: {(result.stderr or result.stdout).strip()}")
     return result
+
+
+def _rewritable(branch, base_branch, prefixes):
+    """Agent-prefixed branches can have a wrong tip author rewritten before the PR."""
+    if not branch or branch == base_branch or branch in ("main", "master"):
+        return False
+    return any(branch.startswith(prefix) for prefix in prefixes)
+
+
+def publish_branch(cwd, branch, cfg, base_branch, prefixes, message=None):
+    """Commit dirty work when needed, correct the tip identity, and push.
+
+    An already-pushed tip is updated with --force-with-lease only when its
+    author must be corrected and the branch uses an agent prefix. The base
+    branch is left as it is.
+    """
+    env = git_author.commit_env(cfg)
+    git_author.apply(cwd, cfg)
+    if sh(["git", "status", "--porcelain"], cwd).stdout.strip():
+        if not message:
+            raise RuntimeError("refusing to commit without a message")
+        sh(["git", "add", "-A"], cwd, env=env)
+        sh(["git", "commit", "-m", message], cwd, env=env)
+    if not git_author.tip_ok(cwd, cfg):
+        remote = git_author.remote_sha(cwd, branch)
+        head = git_author.head_sha(cwd)
+        published_tip = remote is not None and remote == head
+        if published_tip and not _rewritable(branch, base_branch, prefixes):
+            actual = git_author.identity_line(cwd)
+            raise RuntimeError(
+                f"refusing to force-push {branch} to correct author {actual}; "
+                f"expected {git_author.expected_line(cfg)}"
+            )
+        git_author.fix_head(cwd, cfg)
+        if not git_author.tip_ok(cwd, cfg):
+            actual = git_author.identity_line(cwd)
+            raise RuntimeError(f"refusing to push {actual}; expected {git_author.expected_line(cfg)}")
+        if published_tip:
+            sh(["git", "push", "--force-with-lease", "-u", "origin", branch], cwd, env=env)
+            return git_author.identity_line(cwd)
+    sh(["git", "push", "-u", "origin", branch], cwd, env=env)
+    return git_author.identity_line(cwd)
 
 
 class Pipeline:
@@ -339,7 +390,12 @@ class Pipeline:
         feedback = ""
         if task.get("feedback"):
             feedback = f"\nThe previous attempt failed review. Fix only these findings:\n{task['feedback']}\n"
-        prompt = CODER_PROMPT.format(feedback=feedback, plan_path=task["plan"], plan=self._plan_text(task))
+        author = git_author.resolve(self.cfg)
+        prompt = CODER_PROMPT.format(
+            feedback=feedback, plan_path=task["plan"], plan=self._plan_text(task),
+            author_name=author["name"], author_email=author["email"],
+            coauthor_rule=git_author.coauthor_instruction(self.cfg),
+        )
         cloud = self.runner.mode("coder") == "cloud"
         try:
             if cloud:
@@ -465,10 +521,12 @@ class Pipeline:
                 continue
             wt = task["worktree"]
             try:
-                if sh(["git", "status", "--porcelain"], wt).stdout.strip():
-                    sh(["git", "add", "-A"], wt)
-                    sh(["git", "commit", "-m", title], wt)
-                sh(["git", "push", "-u", "origin", task["branch"]], wt)
+                publish_branch(
+                    wt, task["branch"], self.cfg,
+                    base_branch=self.cfg["base_branch"],
+                    prefixes=self.cfg["branch_prefixes"],
+                    message=title,
+                )
                 url = self.forge.create_pr(task["branch"], self.cfg["base_branch"], title, self._pr_body(task))
                 self.forge.set_labels(task["issue"], add=[self.cfg["pr_label"]], remove=[self.cfg["label"]])
             except Exception as exc:  # forge or git failure: keep the task verified so it can be retried

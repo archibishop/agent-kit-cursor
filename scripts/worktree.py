@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Create, list, or remove git worktrees for parallel task branches.
 
+`create` sets the repo-local git author from agent-kit.json (see git_author.py)
+so the first commit in the worktree uses that identity.
+
 Usage:
   worktree.py create BRANCH [--path DIR] [--base main]
   worktree.py remove PATH [--force]
@@ -11,6 +14,8 @@ import os
 import re
 import subprocess
 import sys
+
+import git_author
 
 
 def git(*args, cwd=None):
@@ -44,6 +49,8 @@ def create(branch, path=None, base="main", cwd=None):
         git("worktree", "add", path, branch, cwd=cwd)
     else:
         git("worktree", "add", "-b", branch, path, base, cwd=cwd)
+    root = repo_root(cwd)
+    git_author.apply(root, git_author.load_config(root))
     return path
 
 

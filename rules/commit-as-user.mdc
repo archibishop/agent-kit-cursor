@@ -1,0 +1,9 @@
+---
+alwaysApply: true
+---
+
+- Before the first commit, set `git config user.name` and `git config user.email` from `git_author` in `agent-kit.json`. If `name` or `email` is missing or still a placeholder (`Your Name`, `ID+username@users.noreply.github.com`), use `Wagubi Brian` and `36948493+archibishop@users.noreply.github.com`. `python3 <kit>/scripts/git_author.py apply` does this (`kit_path` in `agent-kit.json` is the kit).
+- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, and `GIT_COMMITTER_EMAIL` override git config. Export them to that same identity (`python3 <kit>/scripts/git_author.py env`).
+- Every commit's author and committer must be that identity. Never commit as `Cursor Agent` or `cursoragent@cursor.com`.
+- Before pushing, check `git log -1 --format='%an <%ae> / %cn <%ce>'`. If the author or committer is wrong, fix it with `git commit --amend --reset-author --no-edit` before pushing (`python3 <kit>/scripts/git_author.py fix` does this, and drops a Cursor `Co-authored-by` trailer when `git_author.co_authored_by` is false). Never force-push a branch other people already use without the user's say-so.
+- Do not add a `Co-authored-by` trailer for Cursor unless `git_author.co_authored_by` is true.

@@ -34,8 +34,8 @@ ADRs for decisions already in the code:
 agents/       Cursor subagents: planner, architect, verifier, explorer
 skills/       implement-task, qa-review, create-pr, testing-standards,
               architecture-review, task-breakdown, daily-brief
-rules/        core.mdc (always on), pr-workflow.mdc
-scripts/      precheck.py, worktree.py, ctx.py, install.py (+ plan.py parser)
+rules/        core.mdc and commit-as-user.mdc (always on), pr-workflow.mdc
+scripts/      precheck.py, worktree.py, ctx.py, git_author.py, install.py (+ plan.py parser)
 orchestrator/ run.py (pipeline), brief.py, agents.py, cloud.py, forge.py, state.py, config.py
 context/      SQL migrations for the context store (SQLite, see context/README.md)
 templates/    plan.md, pr-body.md, AGENTS.md.template, workflows/agent-kit-daily.yml
@@ -51,10 +51,11 @@ python3 scripts/install.py /path/to/your/project --project your-project [--with-
 
 This copies agents, skills, and rules into the project's `.cursor/`, adds a
 thin `AGENTS.md` (edit the commands in it), an `agent-kit.json` that points at
-this kit, a `.gitignore` entry for `.agent-kit/`, and `docs/plans/`. Existing
-files are skipped unless you pass `--force`. Then open the project in Cursor
-and confirm the agents and skills appear, and smoke-test by asking the
-`planner` agent to plan a small issue.
+this kit and includes a `git_author` block (placeholders until you set the
+owner's GitHub noreply identity), a `.gitignore` entry for `.agent-kit/`, and
+`docs/plans/`. Existing files are skipped unless you pass `--force`. Then open
+the project in Cursor and confirm the agents and skills appear, and smoke-test
+by asking the `planner` agent to plan a small issue.
 
 ## Context store
 
@@ -96,8 +97,10 @@ The loop:
    findings back to the coder (up to `max_attempts`).
 6. **Pre-checks** (`precheck.py`), then **QA**: the verifier sees only the plan and the diff.
    `LESSON:` lines it emits are saved to `docs/lessons.jsonl`.
-7. **PR**: commit, push, open the PR from `templates/pr-body.md` (manual test plan included),
-   swap the issue label, remove the worktree. `max_prs_per_day` caps volume.
+7. **PR**: commit as `git_author`, push, open the PR from `templates/pr-body.md` (manual test plan included),
+   swap the issue label, remove the worktree. `max_prs_per_day` caps volume. When the tip of an
+   `agent/` or `cursor/` branch is already on the remote with the wrong author, the orchestrator
+   amends it and updates that branch with `--force-with-lease`. The base branch stays as it is.
 
 Requirements: `git`, an authenticated `gh`, and an agent CLI for local roles. The CLI is auto-detected
 (`grok`, then `cursor-agent`/`agent`); override with `agent.command` in `agent-kit.json`, for example
@@ -115,9 +118,25 @@ Everything is optional; defaults are in `orchestrator/config.py`.
   "max_prs_per_day": 12,
   "modes": { "planner": "local", "architect": "local", "coder": "local", "verifier": "local" },
   "agent": { "models": { "coder": "composer-2", "verifier": null } },
-  "cloud": { "models": { "coder": "composer-2" } }
+  "cloud": { "models": { "coder": "composer-2" } },
+  "git_author": {
+    "name": "Your Name",
+    "email": "ID+username@users.noreply.github.com",
+    "co_authored_by": false
+  }
 }
 ```
+
+`git_author` is the author and committer for every commit agents make. Set `name` and `email` to the
+owner's GitHub noreply address (`ID+username@users.noreply.github.com` from the email settings) so
+commits link to their profile. The installer writes those placeholders. When `name` or `email` is
+missing or still a placeholder, `scripts/git_author.py` and the commit-as-user rule use
+`Wagubi Brian <36948493+archibishop@users.noreply.github.com>`. `co_authored_by` defaults to false.
+Commit messages include a Cursor `Co-authored-by` trailer only when it is true.
+
+Before the first commit, run `python3 <kit>/scripts/git_author.py apply` and export the variables from
+`python3 <kit>/scripts/git_author.py env` (`GIT_AUTHOR_*` and `GIT_COMMITTER_*` override git config).
+Before pushing, check `git log -1 --format='%an <%ae> / %cn <%ce>'`.
 
 Use right-sized models per role through `agent.models` (local) and `cloud.models` (cloud).
 
@@ -162,7 +181,7 @@ lessons plus recurring failure reasons. Volume is never reported without those q
    assertions or added skips), and finally runs the plan's focused test
    command. It prints only failures.
 5. Run the `verifier` agent with the plan path and diff.
-6. Open the PR with the `create-pr` skill, starting from `templates/pr-body.md`.
+6. Open the PR with the `create-pr` skill, starting from `templates/pr-body.md`. The commit author follows the commit-as-user rule.
 7. End of day: run the `daily-brief` skill.
 
 Clean up with `python3 scripts/worktree.py remove <path>`.
