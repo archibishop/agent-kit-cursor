@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,11 @@ def write(root, rel, content):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
         fh.write(content)
+    # CPython's pyc check uses whole-second mtimes. Rewriting a same-sized
+    # file in the same second (a + b vs a - b) would reuse the old bytecode.
+    cache = os.path.join(os.path.dirname(path), "__pycache__")
+    if os.path.isdir(cache):
+        shutil.rmtree(cache)
 
 
 class FakeForge:

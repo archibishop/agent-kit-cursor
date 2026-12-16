@@ -22,6 +22,12 @@ All three phases of the implementation guide are built:
 - Tested twice: unit tests plus a manual test plan.
 - Quality next to volume: track reverts, post-merge bugs, and review time.
 
+## Architecture
+
+Component map, the path from an `agent-ready` issue to a pull request, and the
+ADRs for decisions already in the code:
+[docs/architecture/README.md](docs/architecture/README.md).
+
 ## Layout
 
 ```
@@ -33,7 +39,7 @@ scripts/      precheck.py, worktree.py, ctx.py, install.py (+ plan.py parser)
 orchestrator/ run.py (pipeline), brief.py, agents.py, cloud.py, forge.py, state.py, config.py
 context/      SQL migrations for the context store (SQLite, see context/README.md)
 templates/    plan.md, pr-body.md, AGENTS.md.template, workflows/agent-kit-daily.yml
-docs/         architecture notes
+docs/         architecture overview and ADRs (docs/architecture/)
 tests/        unit and end-to-end tests
 ```
 
